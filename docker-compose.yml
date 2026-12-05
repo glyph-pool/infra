@@ -18,6 +18,12 @@ x-platform: &platform
     SCHEDULER_URL: ${SCHEDULER_URL:-http://scheduler:8080}
     VERIFIER_URL: ${VERIFIER_URL:-http://verifier:8080}
     SCHEDULER_TOKEN: ${SCHEDULER_TOKEN:?SCHEDULER_TOKEN is required}
+    LEASE_NONCE_COUNT: ${LEASE_NONCE_COUNT:-1}
+    SUBMITTER_MODE: ${SUBMITTER_MODE:-disabled}
+    SUBMITTER_TOKEN: ${SUBMITTER_TOKEN:-}
+    CANARY_IDENTITIES: ${CANARY_IDENTITIES:-}
+    CANARY_MAX: ${CANARY_MAX:-1}
+    ACCOUNTING_TOKEN: ${ACCOUNTING_TOKEN:-}
   depends_on:
     postgres:
       condition: service_healthy
