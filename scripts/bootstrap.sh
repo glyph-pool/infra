@@ -11,7 +11,7 @@ DEPLOY_PUBKEY="${DEPLOY_PUBKEY:?DEPLOY_PUBKEY is required}"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y ca-certificates curl gnupg lsb-release ufw jq rsync git sqlite3
+apt-get install -y ca-certificates curl gnupg lsb-release ufw jq rsync git sqlite3 openssl
 
 if ! command -v docker >/dev/null 2>&1; then
   install -m 0755 -d /etc/apt/keyrings
@@ -46,7 +46,7 @@ PLATFORM_TAG=latest
 WEB_TAG=latest
 PUBLIC_ORIGIN=https://pool.glyphq.org
 GLYPH_BASE_URL=https://api.glyphq.org
-PROVIDER_BASE_URL=https://qubic-sol-submit.provider.io
+PROVIDER_BASE_URL=
 PROVIDER_TOKEN=
 RUST_LOG=info
 CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
