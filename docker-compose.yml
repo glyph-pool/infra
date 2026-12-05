@@ -9,7 +9,7 @@ x-platform: &platform
     DATABASE_URL: postgres://glyph-pool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/glyph-pool
     REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
     GLYPH_BASE_URL: ${GLYPH_BASE_URL:-https://api.glyphq.org}
-    PROVIDER_BASE_URL: ${PROVIDER_BASE_URL:-https://qubic-sol-submit.provider.io}
+    PROVIDER_BASE_URL: ${PROVIDER_BASE_URL:-}
     PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://pool.glyphq.org}
     RUST_LOG: ${RUST_LOG:-info}
   depends_on:
