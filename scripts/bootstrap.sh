@@ -56,7 +56,7 @@ ENV
 fi
 
 if [[ ! -d "$APP_DIR/.git" ]]; then
-  sudo -u "$APP_USER" git clone --depth=1 "$REPO" "$APP_DIR"
+  sudo -u "$APP_USER" git clone "$REPO" "$APP_DIR"
 fi
 ln -sfn "$ENV_FILE" "$APP_DIR/.env"
 chown -h "$APP_USER:$APP_USER" "$APP_DIR/.env"

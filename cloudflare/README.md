@@ -32,8 +32,12 @@ The Compose `cloudflared` service reads the token and connects outbound.
 
 ## DNS
 
-Replace the stale A record at `pool` with a proxied CNAME to `<tunnel-id>.cfargotunnel.com`. Keep the
-record proxied. Do not create an A record pointing at the host; that would bypass the tunnel and fail
+Delete the stale A record and create a proxied CNAME to `<tunnel-id>.cfargotunnel.com`:
+
+```bash
+cf -z glyphq.org dns records delete <record-id> --force
+cf -z glyphq.org dns records create --body '{"type":"CNAME","name":"pool.glyphq.org","content":"<tunnel-id>.cfargotunnel.com","proxied":true,"ttl":1}'
+``` Do not create an A record pointing at the host; that would bypass the tunnel and fail
 because the firewall does not allow 80/443.
 
 ## TLS

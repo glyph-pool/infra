@@ -74,7 +74,7 @@ The zone `glyphq.org` is on Cloudflare. `pool.glyphq.org` must be a proxied CNAM
 cf tunnels create --name abysspool-prod --config-source cloudflare
 cf tunnels token get <tunnel-id>          # store in /opt/abysspool/.env
 cf tunnels config update <tunnel-id> --body '{"config":{"ingress":[{"hostname":"pool.glyphq.org","service":"http://caddy:8080"},{"service":"http_status:404"}]}}'
-cf dns records create <zone-id> --type CNAME --name pool --content <tunnel-id>.cfargotunnel.com --proxied
+cf -z glyphq.org dns records create --body '{"type":"CNAME","name":"pool.glyphq.org","content":"<tunnel-id>.cfargotunnel.com","proxied":true,"ttl":1}'
 ```
 
 Do not commit the tunnel token, account ID or API token. The current host firewall allows only 22/tcp;
