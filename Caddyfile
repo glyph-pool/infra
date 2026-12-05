@@ -18,6 +18,11 @@
 		respond "ok" 200
 	}
 
+	handle /api/v1/governance/* {
+		uri strip_prefix /api
+		reverse_proxy governance:8080
+	}
+
 	handle /api/auth/* {
 		reverse_proxy auth:8080
 	}
