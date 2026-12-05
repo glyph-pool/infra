@@ -28,6 +28,10 @@ set_env() {
   mv "$tmp" "$ENV_FILE"
 }
 
+CHECK_API=1
+case "$TARGET" in
+  web) CHECK_API=0 ;; 
+esac
 case "$TARGET" in
   platform)
     set_env PLATFORM_TAG "$TAG"
@@ -59,10 +63,11 @@ if ! "${compose[@]}" ps --services --filter status=running | grep -qx caddy; the
   exit 0
 fi
 for _ in $(seq 1 30); do
-  if "${compose[@]}" exec -T caddy wget -qO- http://127.0.0.1:8080/health | grep -q ok \
-     && "${compose[@]}" exec -T caddy wget -qO- http://127.0.0.1:8080/api/v1/pool/summary | grep -q '"mode"'; then
-    echo "health: ok"
-    exit 0
+  if "${compose[@]}" exec -T caddy wget -qO- http://127.0.0.1:8080/health | grep -q ok; then
+    if [[ "$CHECK_API" == "0" ]] || "${compose[@]}" exec -T caddy wget -qO- http://127.0.0.1:8080/api/v1/pool/summary | grep -q '"mode"'; then
+      echo "health: ok"
+      exit 0
+    fi
   fi
   sleep 2
 done
