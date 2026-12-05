@@ -27,7 +27,7 @@ jobs:
           sed -i 's/^CLOUDFLARE_TUNNEL_TOKEN=.*/CLOUDFLARE_TUNNEL_TOKEN=ci/' .env.ci
           sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci/' .env.ci
           sed -i 's/^REDIS_PASSWORD=.*/REDIS_PASSWORD=ci/' .env.ci
-          ABYSSPOOL_ENV=.env.ci docker compose --env-file .env.ci config -q
+          GLYPH_POOL_ENV=.env.ci docker compose --env-file .env.ci config -q
   deploy:
     needs: validate
     if: github.event_name == 'workflow_dispatch'
@@ -52,7 +52,7 @@ jobs:
           set -euo pipefail
           read -r GHCR_TOKEN
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-          cd /opt/abysspool/app
+          cd /opt/glyph-pool/app
           git fetch --prune origin
           git reset --hard origin/main
           ./scripts/deploy.sh all latest

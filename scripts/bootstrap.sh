@@ -3,10 +3,10 @@ set -euo pipefail
 
 # Run as root on a fresh Ubuntu 24.04 host. This is idempotent for the user,
 # firewall, Docker install and app checkout; it never overwrites an existing .env.
-APP_USER="${APP_USER:-abysspool}"
-APP_DIR="${APP_DIR:-/opt/abysspool/app}"
-ENV_FILE="${ENV_FILE:-/opt/abysspool/.env}"
-REPO="${REPO:-https://github.com/abysspool/infra.git}"
+APP_USER="${APP_USER:-glyphpool}"
+APP_DIR="${APP_DIR:-/opt/glyph-pool/app}"
+ENV_FILE="${ENV_FILE:-/opt/glyph-pool/.env}"
+REPO="${REPO:-https://github.com/glyph-pool/infra.git}"
 DEPLOY_PUBKEY="${DEPLOY_PUBKEY:?DEPLOY_PUBKEY is required}"
 
 export DEBIAN_FRONTEND=noninteractive
@@ -33,8 +33,8 @@ chown "$APP_USER:$APP_USER" "/home/$APP_USER/.ssh/authorized_keys"
 chmod 600 "/home/$APP_USER/.ssh/authorized_keys"
 usermod -aG docker "$APP_USER"
 
-install -d -m 755 -o "$APP_USER" -g "$APP_USER" /opt/abysspool /opt/abysspool/backups
-install -d -m 700 -o "$APP_USER" -g "$APP_USER" /opt/abysspool/secrets
+install -d -m 755 -o "$APP_USER" -g "$APP_USER" /opt/glyph-pool /opt/glyph-pool/backups
+install -d -m 700 -o "$APP_USER" -g "$APP_USER" /opt/glyph-pool/secrets
 
 if [[ ! -f "$ENV_FILE" ]]; then
   umask 077
@@ -46,8 +46,8 @@ PLATFORM_TAG=latest
 WEB_TAG=latest
 PUBLIC_ORIGIN=https://pool.glyphq.org
 GLYPH_BASE_URL=https://api.glyphq.org
-MINERLAB_BASE_URL=https://qubic-sol-submit.minerlab.io
-MINERLAB_TOKEN=
+PROVIDER_BASE_URL=https://qubic-sol-submit.provider.io
+PROVIDER_TOKEN=
 RUST_LOG=info
 CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
 ENV
@@ -74,7 +74,7 @@ ufw allow 22/tcp comment 'ssh' >/dev/null
 ufw --force enable >/dev/null
 ufw status verbose
 
-cat > /etc/ssh/sshd_config.d/99-abysspool.conf <<'SSH'
+cat > /etc/ssh/sshd_config.d/99-glyph-pool.conf <<'SSH'
 PermitRootLogin prohibit-password
 PasswordAuthentication no
 KbdInteractiveAuthentication no

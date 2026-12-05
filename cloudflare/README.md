@@ -8,7 +8,7 @@ runs only the `cloudflared` connector; no inbound web ports are opened.
 Create a remotely managed tunnel in the Cloudflare account that owns `glyphq.org`:
 
 ```bash
-cf tunnels create --name abysspool-prod --config-source cloudflare
+cf tunnels create --name glyph-pool-prod --config-source cloudflare
 ```
 
 Set the ingress with the tunnel ID. `caddy` is the Compose service name, resolved by the connector:
@@ -20,12 +20,12 @@ cf tunnels config update <tunnel-id> --body '{"config":{"ingress":[
 ]}}'
 ```
 
-Store the connector token in `/opt/abysspool/.env`:
+Store the connector token in `/opt/glyph-pool/.env`:
 
 ```bash
 cf tunnels token get <tunnel-id>
 # paste as CLOUDFLARE_TUNNEL_TOKEN=... on the server, then
-# chmod 600 /opt/abysspool/.env
+# chmod 600 /opt/glyph-pool/.env
 ```
 
 The Compose `cloudflared` service reads the token and connects outbound.

@@ -1,15 +1,15 @@
-name: abysspool
+name: glyph-pool
 
 x-platform: &platform
-  image: ghcr.io/abysspool/platform:${PLATFORM_TAG:-latest}
+  image: ghcr.io/glyph-pool/platform:${PLATFORM_TAG:-latest}
   restart: unless-stopped
   env_file:
-    - ${ABYSSPOOL_ENV:-.env}
+    - ${GLYPH_POOL_ENV:-.env}
   environment:
-    DATABASE_URL: postgres://abysspool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/abysspool
+    DATABASE_URL: postgres://glyph-pool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/glyph-pool
     REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
     GLYPH_BASE_URL: ${GLYPH_BASE_URL:-https://api.glyphq.org}
-    MINERLAB_BASE_URL: ${MINERLAB_BASE_URL:-https://qubic-sol-submit.minerlab.io}
+    PROVIDER_BASE_URL: ${PROVIDER_BASE_URL:-https://qubic-sol-submit.provider.io}
     PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://pool.glyphq.org}
     RUST_LOG: ${RUST_LOG:-info}
   depends_on:
@@ -34,13 +34,13 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: abysspool
+      POSTGRES_USER: glyph-pool
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-      POSTGRES_DB: abysspool
+      POSTGRES_DB: glyph-pool
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U abysspool -d abysspool"]
+      test: ["CMD-SHELL", "pg_isready -U glyph-pool -d glyph-pool"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -74,12 +74,12 @@ services:
         max-file: "3"
 
   migrate:
-    image: ghcr.io/abysspool/platform:${PLATFORM_TAG:-latest}
+    image: ghcr.io/glyph-pool/platform:${PLATFORM_TAG:-latest}
     restart: "no"
     env_file:
-      - ${ABYSSPOOL_ENV:-.env}
+      - ${GLYPH_POOL_ENV:-.env}
     environment:
-      DATABASE_URL: postgres://abysspool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/abysspool
+      DATABASE_URL: postgres://glyph-pool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/glyph-pool
     command: ["/app/migrate.sh"]
     depends_on:
       postgres:
@@ -115,7 +115,7 @@ services:
     command: ["/app/governance"]
 
   web:
-    image: ghcr.io/abysspool/web:${WEB_TAG:-latest}
+    image: ghcr.io/glyph-pool/web:${WEB_TAG:-latest}
     restart: unless-stopped
     expose:
       - "8080"
