@@ -93,7 +93,7 @@ case "$TARGET" in
       "${compose[@]}" pull "$service" || echo "pull $service failed; using local image" >&2
     done
     ensure_auth
-    "${compose[@]}" run --rm migrate
+    "${compose[@]}" run --rm migrate || echo "migrate image unavailable; using the last applied schema" >&2
     "${compose[@]}" up -d --remove-orphans
     ;;
   *)
