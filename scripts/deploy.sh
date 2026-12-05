@@ -5,7 +5,9 @@ TARGET="${1:-all}"
 TAG="${2:-latest}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${GLYPH_POOL_ENV_FILE:-/opt/glyph-pool/.env}"
-PLATFORM_SERVICES=(gateway scheduler verifier indexer submitter accounting payout governance auth)
+PLATFORM_SERVICES=(gateway scheduler verifier indexer submitter accounting payout governance)
+AUTH_SRC="${AUTH_SRC:-/opt/glyph-pool/platform-auth-src}"
+AUTH_IMAGE="${AUTH_IMAGE:-ghcr.io/glyph-pool/auth}"
 
 if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
   echo "invalid tag" >&2
@@ -28,6 +30,18 @@ set_env() {
   mv "$tmp" "$ENV_FILE"
 }
 
+ensure_auth() {
+  # The auth image is small and its source is public, so build it on the host.
+  # This keeps the edge independent of GHCR package grants for a second repo.
+  if [[ ! -d "$AUTH_SRC/.git" ]]; then
+    git clone --depth 1 https://github.com/glyph-pool/platform.git "$AUTH_SRC"
+  else
+    git -C "$AUTH_SRC" fetch --prune origin
+    git -C "$AUTH_SRC" reset --hard origin/main
+  fi
+  docker build -t "${AUTH_IMAGE}:${TAG}" -t "${AUTH_IMAGE}:latest" "$AUTH_SRC/auth"
+}
+
 CHECK_API=1
 case "$TARGET" in
   web) CHECK_API=0 ;; 
@@ -37,8 +51,10 @@ case "$TARGET" in
     set_env PLATFORM_TAG "$TAG"
     "${compose[@]}" up -d postgres redis
     "${compose[@]}" pull "${PLATFORM_SERVICES[@]}"
+    ensure_auth
     "${compose[@]}" run --rm migrate
-    "${compose[@]}" up -d --no-deps --force-recreate "${PLATFORM_SERVICES[@]}"
+    "${compose[@]}" up -d --no-deps --force-recreate "${PLATFORM_SERVICES[@]}" auth
+    "${compose[@]}" up -d --no-deps --force-recreate caddy
     ;;
   web)
     set_env WEB_TAG "$TAG"
@@ -48,7 +64,12 @@ case "$TARGET" in
     ;;
   all)
     set_env PLATFORM_TAG "$TAG"
-    "${compose[@]}" pull
+    # Pull services individually; a package-grant failure on an already-local
+    # image must not block a deploy.
+    for service in postgres redis gateway scheduler verifier indexer submitter accounting payout governance web; do
+      "${compose[@]}" pull "$service" || echo "pull $service failed; using local image" >&2
+    done
+    ensure_auth
     "${compose[@]}" run --rm migrate
     "${compose[@]}" up -d --remove-orphans
     ;;
