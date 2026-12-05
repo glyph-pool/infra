@@ -3,6 +3,7 @@ set -euo pipefail
 
 TARGET="${1:-all}"
 TAG="${2:-latest}"
+SELECTED_SERVICES="${3:-}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${GLYPH_POOL_ENV_FILE:-/opt/glyph-pool/.env}"
 PLATFORM_SERVICES=(gateway scheduler verifier indexer submitter accounting payout governance)
@@ -56,6 +57,28 @@ case "$TARGET" in
     "${compose[@]}" up -d --no-deps --force-recreate "${PLATFORM_SERVICES[@]}" auth
     "${compose[@]}" up -d --no-deps --force-recreate caddy
     ;;
+  services)
+    # Incremental deploy: caller passes the exact service names that changed.
+    set_env PLATFORM_TAG "$TAG"
+    "${compose[@]}" up -d postgres redis
+    IFS=',' read -r -a selected <<< "$SELECTED_SERVICES"
+    for service in "${selected[@]}"; do
+      [[ -n "$service" ]] || continue
+      case "$service" in
+        gateway|scheduler|verifier|indexer|submitter|accounting|payout|governance|auth) ;;
+        *) echo "refusing unknown service $service" >&2; exit 2 ;;
+      esac
+      if [[ "$service" == "auth" ]]; then
+        ensure_auth
+      else
+        "${compose[@]}" pull "$service" || echo "pull $service failed; using local image" >&2
+      fi
+      "${compose[@]}" up -d --no-deps --force-recreate "$service"
+    done
+    # Run pending migrations from the dedicated image; no service rebuild needed.
+    "${compose[@]}" pull migrate || true
+    "${compose[@]}" run --rm migrate
+    ;;
   web)
     set_env WEB_TAG "$TAG"
     "${compose[@]}" pull web
@@ -66,7 +89,7 @@ case "$TARGET" in
     set_env PLATFORM_TAG "$TAG"
     # Pull services individually; a package-grant failure on an already-local
     # image must not block a deploy.
-    for service in postgres redis gateway scheduler verifier indexer submitter accounting payout governance web; do
+    for service in postgres redis gateway scheduler verifier indexer submitter accounting payout governance migrate web; do
       "${compose[@]}" pull "$service" || echo "pull $service failed; using local image" >&2
     done
     ensure_auth

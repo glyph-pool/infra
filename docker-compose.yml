@@ -1,7 +1,6 @@
 name: glyph-pool
 
 x-platform: &platform
-  image: ghcr.io/glyph-pool/platform:${PLATFORM_TAG:-latest}
   restart: unless-stopped
   env_file:
     - ${GLYPH_POOL_ENV:-.env}
@@ -88,7 +87,7 @@ services:
         max-file: "3"
 
   migrate:
-    image: ghcr.io/glyph-pool/platform:${PLATFORM_TAG:-latest}
+    image: ghcr.io/glyph-pool/migrate:${PLATFORM_TAG:-latest}
     restart: "no"
     env_file:
       - ${GLYPH_POOL_ENV:-.env}
@@ -105,27 +104,35 @@ services:
 
   gateway:
     <<: *platform
+    image: ghcr.io/glyph-pool/gateway:${PLATFORM_TAG:-latest}
     command: ["/app/gateway"]
   scheduler:
     <<: *platform
+    image: ghcr.io/glyph-pool/scheduler:${PLATFORM_TAG:-latest}
     command: ["/app/scheduler"]
   verifier:
     <<: *platform
+    image: ghcr.io/glyph-pool/verifier:${PLATFORM_TAG:-latest}
     command: ["/app/verifier"]
   indexer:
     <<: *platform
+    image: ghcr.io/glyph-pool/indexer:${PLATFORM_TAG:-latest}
     command: ["/app/indexer"]
   submitter:
     <<: *platform
+    image: ghcr.io/glyph-pool/submitter:${PLATFORM_TAG:-latest}
     command: ["/app/submitter"]
   accounting:
     <<: *platform
+    image: ghcr.io/glyph-pool/accounting:${PLATFORM_TAG:-latest}
     command: ["/app/accounting"]
   payout:
     <<: *platform
+    image: ghcr.io/glyph-pool/payout:${PLATFORM_TAG:-latest}
     command: ["/app/payout"]
   governance:
     <<: *platform
+    image: ghcr.io/glyph-pool/governance:${PLATFORM_TAG:-latest}
     command: ["/app/governance"]
 
   auth:
