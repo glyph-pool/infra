@@ -14,6 +14,7 @@ x-platform: &platform
     RUST_LOG: ${RUST_LOG:-info}
     INDEXER_INTERVAL_SECS: ${INDEXER_INTERVAL_SECS:-30}
     INDEXER_STALENESS_SECS: ${INDEXER_STALENESS_SECS:-180}
+    ALLOW_DEMO_LEASES: ${ALLOW_DEMO_LEASES:-false}
   depends_on:
     postgres:
       condition: service_healthy
