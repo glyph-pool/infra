@@ -35,6 +35,7 @@ esac
 case "$TARGET" in
   platform)
     set_env PLATFORM_TAG "$TAG"
+    "${compose[@]}" up -d postgres redis
     "${compose[@]}" pull "${PLATFORM_SERVICES[@]}"
     "${compose[@]}" run --rm migrate
     "${compose[@]}" up -d --no-deps --force-recreate "${PLATFORM_SERVICES[@]}"

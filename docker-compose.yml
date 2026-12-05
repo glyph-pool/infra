@@ -12,6 +12,8 @@ x-platform: &platform
     PROVIDER_BASE_URL: ${PROVIDER_BASE_URL:-}
     PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://pool.glyphq.org}
     RUST_LOG: ${RUST_LOG:-info}
+    INDEXER_INTERVAL_SECS: ${INDEXER_INTERVAL_SECS:-30}
+    INDEXER_STALE_SECS: ${INDEXER_STALE_SECS:-180}
   depends_on:
     postgres:
       condition: service_healthy
