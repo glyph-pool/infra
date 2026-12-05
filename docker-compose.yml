@@ -24,6 +24,8 @@ x-platform: &platform
     CANARY_IDENTITIES: ${CANARY_IDENTITIES:-}
     CANARY_MAX: ${CANARY_MAX:-1}
     ACCOUNTING_TOKEN: ${ACCOUNTING_TOKEN:-}
+    PAYOUT_TOKEN: ${PAYOUT_TOKEN:-}
+    GOVERNANCE_TOKEN: ${GOVERNANCE_TOKEN:-}
   depends_on:
     postgres:
       condition: service_healthy
