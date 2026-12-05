@@ -55,5 +55,5 @@ jobs:
           cd /opt/glyph-pool/app
           git fetch --prune origin
           git reset --hard origin/main
-          ./scripts/deploy.sh all latest
+          ./scripts/deploy.sh edge latest
           REMOTE

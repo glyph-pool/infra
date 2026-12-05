@@ -85,6 +85,10 @@ case "$TARGET" in
     "${compose[@]}" up -d --no-deps --force-recreate web
     "${compose[@]}" up -d --no-deps --force-recreate caddy cloudflared
     ;;
+  edge)
+    # Config-only deploy: no image pulls, no service restarts beyond the edge.
+    "${compose[@]}" up -d --no-deps --force-recreate caddy cloudflared
+    ;;
   all)
     set_env PLATFORM_TAG "$TAG"
     # Pull services individually; a package-grant failure on an already-local
@@ -97,7 +101,7 @@ case "$TARGET" in
     "${compose[@]}" up -d --remove-orphans
     ;;
   *)
-    echo "usage: $0 <platform|web|all> <tag>" >&2
+    echo "usage: $0 <platform|services|web|edge|all> <tag>" >&2
     exit 2
     ;;
 esac
