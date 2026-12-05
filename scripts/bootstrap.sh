@@ -34,6 +34,7 @@ chmod 600 "/home/$APP_USER/.ssh/authorized_keys"
 usermod -aG docker "$APP_USER"
 
 install -d -m 755 -o "$APP_USER" -g "$APP_USER" /opt/glyph-pool /opt/glyph-pool/backups
+install -d -m 755 -o "$APP_USER" -g "$APP_USER" /opt/glyph-pool/state
 install -d -m 700 -o "$APP_USER" -g "$APP_USER" /opt/glyph-pool/secrets
 
 if [[ ! -f "$ENV_FILE" ]]; then

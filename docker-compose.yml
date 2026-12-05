@@ -165,8 +165,15 @@ services:
   web:
     image: ghcr.io/glyph-pool/web:${WEB_TAG:-latest}
     restart: unless-stopped
+    environment:
+      GLYPH_AUTH_ORIGIN: http://auth:8080
+      GLYPH_GATEWAY_URL: http://gateway:8080
+      GLYPH_GOVERNANCE_URL: http://governance:8080
+      GLYPH_INDEXER_URL: http://indexer:8080
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      NEXT_PUBLIC_APP_URL: ${PUBLIC_ORIGIN:-https://pool.glyphq.org}
     expose:
-      - "8080"
+      - "3000"
     networks:
       - internal
     logging:
@@ -182,6 +189,8 @@ services:
     restart: unless-stopped
     expose:
       - "8080"
+      # Internal metrics/status listener; only the Compose network can reach it.
+      - "9090"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddydata:/data

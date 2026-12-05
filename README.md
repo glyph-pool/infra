@@ -11,9 +11,10 @@ Cloudflare edge (pool.glyphq.org)
       caddy :8080 ── /api/* ──▶ gateway :8080
         │                     scheduler, verifier, indexer,
         │                     submitter, accounting, payout, governance
-        └──────────────▶ web :8080
+        └──────────────▶ web :3000
 
   postgres :5432     redis :6379     (Docker internal network only)
+  caddy :9090                          (internal metrics/status only)
 ```
 
 The host exposes **only SSH**. Caddy and `cloudflared` have no published ports; Cloudflare Tunnel
@@ -80,16 +81,55 @@ cf -z glyphq.org dns records create --body '{"type":"CNAME","name":"pool.glyphq.
 Do not commit the tunnel token, account ID or API token. The current host firewall allows only 22/tcp;
 there is no inbound 80/443 path. Cloudflare terminates TLS and the tunnel connects outbound.
 
-## Backups and health
+## Backups and restore
 
 ```bash
 ./scripts/health.sh
-./scripts/backup.sh
+./scripts/backup.sh            # one dump now
+./scripts/restore-verify.sh    # restore newest dump into a disposable container
+sudo ./scripts/install-backup-timer.sh
 ```
 
-Install a timer for backups before the canary. Restore by stopping the stack, restoring the
-`pgdata` volume or `pg_dump`, then starting again. A backup is not verified until a restore has been
-rehearsed.
+`backup.sh` writes `glyph-pool-<UTC>.sql.gz` plus a `.sha256` sidecar to
+`/opt/glyph-pool/backups`, checks the gzip and pg_dump completion marker,
+applies retention (`BACKUP_KEEP_DAYS`, `BACKUP_KEEP_MIN`), runs an optional
+off-host hook, and atomically writes `/opt/glyph-pool/state/backup-status.json`.
+The timer installs a daily backup at 03:15 UTC and a weekly restore test on
+Sunday 04:30 UTC. Off-host settings live in `/etc/glyph-pool/backup.env`.
+
+`restore-verify.sh` starts a throwaway `postgres:16-alpine` container with
+`--network none`, restores the dump, checks the ledger invariant and table
+integrity, compares row counts with the live database, and writes
+`/opt/glyph-pool/state/restore-verify-status.json`. It never touches the
+production database or volume. See `docs/10-runbooks.md#backup-restore` for
+RPO/RTO and the manual restore procedure.
+
+## Observability (optional)
+
+The Rust services already expose `/healthz`, `/readyz` and `/metrics` on the
+Compose network. `Caddyfile` adds an internal `:9090` listener that proxies
+`/metrics/<service>` and `/status`; it is never published to the host and must
+never be added to a Cloudflare tunnel ingress.
+
+The Prometheus profile is optional because the single host may not have the
+headroom:
+
+```bash
+free -m  | awk 'NR==2 {print "MemAvailable MiB:", $7}'
+df -Pm /opt/glyph-pool | awk 'NR==2 {print "free MiB:", $4}'
+# Require roughly >1.5 GiB MemAvailable and >5 GiB free.
+docker compose --env-file /opt/glyph-pool/.env up -d --no-deps --force-recreate caddy
+make obs-up          # docker compose -f docker-compose.yml -f docker-compose.observability.yml --profile observability up -d
+make obs-logs
+make obs-down
+```
+
+It starts Prometheus, Alertmanager, blackbox/postgres/redis/node exporters and
+the small `glyph-exporter`. See `docs/09-observability.md` for the metric
+catalog, SLOs, exact verification commands, sizing guard and gaps, and
+`docs/10-runbooks.md` for incident procedures. Do not claim alerting is live
+until `prometheus` and `alertmanager` are running and `ALERT_WEBHOOK_URL` is
+set.
 
 ## Rollback
 

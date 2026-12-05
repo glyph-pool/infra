@@ -1,0 +1,142 @@
+# Prometheus for the single-host Glyph Pool deployment.
+#
+# All application metrics are scraped through Caddy's internal :9090 listener
+# (see Caddyfile). Service ports are never published and remain reachable only
+# on the Compose `internal` network.
+
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+  external_labels:
+    cluster: glyph-pool
+    environment: production
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # One job per service so `up{job="<service>"}` is meaningful even though the
+  # TCP target is Caddy.
+  - job_name: gateway
+    metrics_path: /metrics/gateway
+    static_configs:
+      - targets: ["caddy:9090"]
+        labels:
+          component: gateway
+  - job_name: scheduler
+    metrics_path: /metrics/scheduler
+    static_configs:
+      - targets: ["caddy:9090"]
+        labels:
+          component: scheduler
+  - job_name: verifier
+    metrics_path: /metrics/verifier
+    static_configs:
+      - targets: ["caddy:9090"]
+        labels:
+          component: verifier
+  - job_name: indexer
+    metrics_path: /metrics/indexer
+    static_configs:
+      - targets: ["caddy:9090"]
+        labels:
+          component: indexer
+  - job_name: submitter
+    metrics_path: /metrics/submitter
+    static_configs:
+      - targets: ["caddy:9090"]
+        labels:
+          component: submitter
+  - job_name: accounting
+    metrics_path: /metrics/accounting
+    static_configs:
+      - targets: ["caddy:9090"]
+        labels:
+          component: accounting
+  - job_name: payout
+    metrics_path: /metrics/payout
+    static_configs:
+      - targets: ["caddy:9090"]
+        labels:
+          component: payout
+  - job_name: governance
+    metrics_path: /metrics/governance
+    static_configs:
+      - targets: ["caddy:9090"]
+        labels:
+          component: governance
+
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+        labels:
+          component: postgres
+  - job_name: redis
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+        labels:
+          component: redis
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels:
+          component: host
+  - job_name: glyph-exporter
+    static_configs:
+      - targets: ["glyph-exporter:9118"]
+        labels:
+          component: exporter
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+
+  # Prometheus self-scrape is required for rule-evaluation failure alerts.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["prometheus:9090"]
+        labels:
+          component: prometheus
+
+  # Synthetic probes. The `module` target label selects the blackbox module.
+  - job_name: blackbox
+    metrics_path: /probe
+    static_configs:
+      - targets: ["http://caddy:8080/health"]
+        labels: {service: edge, module: http_2xx}
+      - targets: ["https://pool.glyphq.org/health"]
+        labels: {service: edge-public, module: http_2xx}
+      - targets: ["http://gateway:8080/healthz"]
+        labels: {service: gateway, module: http_2xx}
+      - targets: ["http://caddy:8080/api/v1/pool/summary"]
+        labels: {service: gateway-api, module: http_api_summary}
+      - targets: ["http://scheduler:8080/healthz"]
+        labels: {service: scheduler, module: http_2xx}
+      - targets: ["http://verifier:8080/healthz"]
+        labels: {service: verifier, module: http_2xx}
+      - targets: ["http://indexer:8080/readyz"]
+        labels: {service: indexer, module: http_2xx}
+      - targets: ["http://submitter:8080/healthz"]
+        labels: {service: submitter, module: http_2xx}
+      - targets: ["http://accounting:8080/healthz"]
+        labels: {service: accounting, module: http_2xx}
+      - targets: ["http://payout:8080/healthz"]
+        labels: {service: payout, module: http_2xx}
+      - targets: ["http://governance:8080/healthz"]
+        labels: {service: governance, module: http_2xx}
+      - targets: ["http://auth:8080/healthz"]
+        labels: {service: auth, module: http_2xx}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [module]
+        target_label: __param_module
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

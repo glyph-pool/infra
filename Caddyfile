@@ -14,16 +14,10 @@
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 	}
 
-	handle /download/miner/linux {
-		redir https://github.com/glyph-pool/miner/releases/latest/download/glyph-pool-miner-linux-x86_64 302
-	}
-
-	handle /download/miner/windows {
-		redir https://github.com/glyph-pool/miner/releases/latest/download/glyph-pool-miner-windows-x86_64.exe 302
-	}
-
-	handle /download/miner/hiveos {
-		redir https://github.com/glyph-pool/miner/releases/latest/download/glyphminer-hiveos.tar.gz 302
+	# Stable miner download paths. The web container resolves the current
+	# release asset (raw executable or archive) and redirects to it.
+	handle /download/miner/* {
+		reverse_proxy web:3000
 	}
 
 	handle /health {
@@ -49,6 +43,12 @@
 		reverse_proxy auth:8080
 	}
 
+	# Same-origin app API served by the Next.js container. Keep this ahead of
+	# the generic /api/* gateway route.
+	handle /api/app/* {
+		reverse_proxy web:3000
+	}
+
 	handle /api/v1/indexer/status {
 		rewrite * /v1/indexer/status
 		reverse_proxy indexer:8080
@@ -64,6 +64,61 @@
 	}
 
 	handle {
-		reverse_proxy web:8080
+		reverse_proxy web:3000
+	}
+}
+
+# Internal observability listener. This port is never published to the host and
+# must never be added to a Cloudflare tunnel ingress. Prometheus reaches the
+# per-service /metrics endpoints through these routes, so service ports stay
+# private to the Compose network.
+:9090 {
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+	}
+
+	@not_read not method GET HEAD
+	respond @not_read "method not allowed" 405
+
+	handle /metrics/gateway {
+		rewrite * /metrics
+		reverse_proxy gateway:8080
+	}
+	handle /metrics/scheduler {
+		rewrite * /metrics
+		reverse_proxy scheduler:8080
+	}
+	handle /metrics/verifier {
+		rewrite * /metrics
+		reverse_proxy verifier:8080
+	}
+	handle /metrics/indexer {
+		rewrite * /metrics
+		reverse_proxy indexer:8080
+	}
+	handle /metrics/submitter {
+		rewrite * /metrics
+		reverse_proxy submitter:8080
+	}
+	handle /metrics/accounting {
+		rewrite * /metrics
+		reverse_proxy accounting:8080
+	}
+	handle /metrics/payout {
+		rewrite * /metrics
+		reverse_proxy payout:8080
+	}
+	handle /metrics/governance {
+		rewrite * /metrics
+		reverse_proxy governance:8080
+	}
+	# Aggregated human-readable status from the optional glyph exporter.
+	handle /status {
+		reverse_proxy glyph-exporter:9118
+	}
+
+	handle {
+		respond "not found" 404
 	}
 }

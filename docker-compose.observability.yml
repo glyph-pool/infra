@@ -1,0 +1,158 @@
+# Optional launch observability profile.
+#
+# This file is an *overlay*: it is only valid together with docker-compose.yml,
+# because the metrics exporters join the existing `internal` network and read
+# the same Postgres/Redis credentials.
+#
+#   docker compose --env-file /opt/glyph-pool/.env \
+#     -f docker-compose.yml -f docker-compose.observability.yml \
+#     --profile observability up -d
+#
+# Resource budget on the single host (approximate steady state):
+#   prometheus 250-450 MiB, alertmanager 20 MiB, blackbox 15 MiB,
+#   postgres-exporter 20 MiB, redis-exporter 15 MiB, node-exporter 20 MiB,
+#   glyph-exporter 25 MiB, plus 15 days of TSDB on disk (~200-500 MiB).
+# Do not enable it on a host with less than ~1.5 GiB of free RAM or <5 GiB of
+# free disk. See docs/09-observability.md for the sizing guard.
+
+name: glyph-pool
+
+x-observability: &observability
+  profiles: ["observability"]
+  restart: unless-stopped
+  networks:
+    - internal
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "2"
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  prometheus:
+    <<: *observability
+    image: prom/prometheus:v2.55.1
+    expose:
+      - "9090"
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+      - "--storage.tsdb.retention.size=2GB"
+      - "--web.enable-lifecycle"
+      - "--web.listen-address=:9090"
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - prometheusdata:/prometheus
+    mem_limit: 512m
+    cpus: 1.0
+    depends_on:
+      - alertmanager
+
+  alertmanager:
+    <<: *observability
+    image: prom/alertmanager:v0.27.0
+    expose:
+      - "9093"
+    entrypoint: ["/bin/sh", "/etc/alertmanager/entrypoint.sh"]
+    environment:
+      # Set ALERT_WEBHOOK_URL in /opt/glyph-pool/.env to your Slack/Teams/
+      # PagerDuty-compatible webhook. The placeholder intentionally accepts
+      # and drops alerts until a real route is configured.
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-http://127.0.0.1:9099/unconfigured}
+    volumes:
+      - ./observability/alertmanager:/etc/alertmanager:ro
+      - alertmanagerdata:/alertmanager
+    mem_limit: 64m
+    cpus: 0.25
+
+  blackbox-exporter:
+    <<: *observability
+    image: prom/blackbox-exporter:v0.25.0
+    expose:
+      - "9115"
+    command:
+      - "--config.file=/etc/blackbox_exporter/blackbox.yml"
+      - "--web.listen-address=:9115"
+    volumes:
+      - ./observability/blackbox:/etc/blackbox_exporter:ro
+    mem_limit: 64m
+    cpus: 0.25
+
+  postgres-exporter:
+    <<: *observability
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    expose:
+      - "9187"
+    environment:
+      DATA_SOURCE_NAME: postgresql://glyph-pool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/glyph-pool?sslmode=disable
+    command:
+      - "--web.listen-address=:9187"
+      - "--extend.query-path=/etc/postgres-exporter/queries.yaml"
+    volumes:
+      - ./observability/postgres-exporter:/etc/postgres-exporter:ro
+    mem_limit: 64m
+    cpus: 0.25
+
+  redis-exporter:
+    <<: *observability
+    image: oliver006/redis_exporter:v1.62.0
+    expose:
+      - "9121"
+    environment:
+      REDIS_ADDR: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
+    mem_limit: 64m
+    cpus: 0.25
+
+  node-exporter:
+    <<: *observability
+    image: prom/node-exporter:v1.8.2
+    expose:
+      - "9100"
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--path.rootfs=/host"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($|/)"
+    pid: host
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host:ro,rslave
+    mem_limit: 64m
+    cpus: 0.25
+
+  glyph-exporter:
+    <<: *observability
+    image: python:3.12-alpine
+    expose:
+      - "9118"
+    command: ["python3", "/app/glyph_exporter.py"]
+    environment:
+      PORT: "9118"
+      CACHE_TTL_SECONDS: "15"
+      HTTP_TIMEOUT_SECONDS: "3"
+      PYTHONDONTWRITEBYTECODE: "1"
+      BACKUP_DIR: /backups
+      STATE_DIR: /state
+      # Optional authenticated lease-path probe. Leave unset to keep the
+      # exporter read-only; see docs/09-observability.md.
+      LEASE_PROBE_WORKER_ID: ${LEASE_PROBE_WORKER_ID:-}
+      LEASE_PROBE_TOKEN: ${LEASE_PROBE_TOKEN:-}
+      LEASE_PROBE_URL: ${LEASE_PROBE_URL:-http://gateway:8080/v1/leases:pull}
+    volumes:
+      - ./observability/exporters:/app:ro
+      - ${GLYPH_POOL_BACKUP_DIR:-/opt/glyph-pool/backups}:/backups:ro
+      - ${GLYPH_POOL_STATE_DIR:-/opt/glyph-pool/state}:/state:ro
+    read_only: true
+    user: "65534:65534"
+    tmpfs:
+      - /tmp
+    mem_limit: 96m
+    cpus: 0.50
+
+volumes:
+  prometheusdata:
+  alertmanagerdata:

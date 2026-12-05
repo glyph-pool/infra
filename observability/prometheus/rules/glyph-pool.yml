@@ -1,0 +1,592 @@
+groups:
+  - name: glyph-pool-recording
+    interval: 30s
+    rules:
+      - record: glyph:gateway:availability_ratio_5m
+        expr: avg_over_time(probe_success{job="blackbox", service="gateway-api"}[5m])
+      - record: glyph:gateway:latency_seconds_avg5m
+        expr: avg_over_time(probe_duration_seconds{job="blackbox", service="gateway-api"}[5m])
+      - record: glyph:candidates:reject_ratio_10m
+        expr: |
+          sum(rate(glyph_pool_candidates_rejected[10m]))
+          /
+          clamp_min(
+            sum(rate(glyph_pool_candidates_accepted[10m]))
+            + sum(rate(glyph_pool_candidates_rejected[10m])),
+            0.001
+          )
+      - record: glyph:indexer:staleness_seconds
+        expr: time() - glyph_pool_indexer_last_success_timestamp_seconds
+      - record: glyph:backup:age_seconds
+        expr: time() - glyph_pool_backup_last_success_timestamp_seconds
+
+  - name: glyph-pool-availability
+    rules:
+      - alert: GlyphServiceDown
+        expr: up{job=~"gateway|scheduler|verifier|indexer|submitter|accounting|payout|governance"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          service: "{{ $labels.job }}"
+        annotations:
+          summary: "{{ $labels.job }} metrics endpoint is unreachable"
+          description: "Prometheus cannot scrape {{ $labels.job }} through Caddy for 3 minutes. Check `docker compose ps` and the service logs."
+          runbook: "docs/10-runbooks.md#service-down"
+
+      - alert: GlyphEdgeDown
+        expr: probe_success{job="blackbox", service=~"edge|edge-public"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "Edge health probe failed ({{ $labels.service }})"
+          description: "The Caddy/Cloudflare path is not returning HTTP 200. Check caddy and cloudflared logs, then the tunnel dashboard."
+          runbook: "docs/10-runbooks.md#gateway-or-edge-down"
+
+      - alert: GlyphGatewayApiDown
+        expr: probe_success{job="blackbox", service="gateway-api"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          service: gateway
+        annotations:
+          summary: "Public pool summary is failing"
+          description: "Caddy can reach the gateway but /api/v1/pool/summary is not returning a valid JSON body."
+          runbook: "docs/10-runbooks.md#gateway-or-edge-down"
+
+      - alert: GlyphGatewayLatencyHigh
+        expr: avg_over_time(probe_duration_seconds{job="blackbox", service="gateway-api"}[5m]) > 1
+        for: 10m
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: "Gateway summary latency above 1 s (5 min average)"
+          description: "SLO target is p99 <= 300 ms. Blackbox cannot compute p99; this alert is the conservative average proxy until per-route histograms exist."
+          runbook: "docs/10-runbooks.md#gateway-latency"
+
+      - alert: GlyphGatewayErrorBudgetBurn
+        expr: (1 - avg_over_time(probe_success{job="blackbox", service="gateway-api"}[1h])) > 0.072
+        for: 5m
+        labels:
+          severity: critical
+          service: gateway
+        annotations:
+          summary: "Gateway 1 h availability is below the 14.4x burn threshold"
+          description: "1 h error ratio exceeds 7.2% against a 99.5% objective. Freeze deploys and follow the incident runbook."
+          runbook: "docs/10-runbooks.md#gateway-or-edge-down"
+
+      - alert: GlyphLeaseProbeSlow
+        expr: |
+          avg_over_time(glyph_pool_lease_probe_seconds[10m]) > 1
+          and on() (glyph_pool_lease_probe_enabled == 1)
+        for: 10m
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: "Lease path probe above 1 s"
+          description: "The opt-in authenticated lease probe measured > 1 s for 10 minutes. Verify scheduler/Postgres latency; true p99 needs histograms."
+          runbook: "docs/10-runbooks.md#gateway-latency"
+
+      - alert: GlyphLeaseProbeFailing
+        expr: glyph_pool_lease_probe_success == 0 and on() (glyph_pool_lease_probe_enabled == 1)
+        for: 5m
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: "Lease path probe is failing"
+          description: "The authenticated lease probe returned a 5xx or timed out. Check gateway auth and the scheduler dependency."
+          runbook: "docs/10-runbooks.md#gateway-latency"
+
+      - alert: GlyphPostgresDown
+        expr: pg_up == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: postgres
+        annotations:
+          summary: "Postgres is down"
+          description: "postgres_exporter cannot connect. Writes and leases will stall. Do not restart the database container blindly; follow the failover runbook."
+          runbook: "docs/10-runbooks.md#postgres-failover"
+
+      - alert: GlyphPostgresExporterDown
+        expr: up{job="postgres"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: postgres
+        annotations:
+          summary: "postgres_exporter is unreachable"
+          description: "pg_up and the custom Glyph SQL metrics are missing. The database may still be healthy; check the exporter container and data source."
+          runbook: "docs/10-runbooks.md#service-down"
+
+      - alert: GlyphRedisExporterDown
+        expr: up{job="redis"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: redis
+        annotations:
+          summary: "redis_exporter is unreachable"
+          description: "redis_up is missing. Check the exporter container and REDIS_ADDR."
+          runbook: "docs/10-runbooks.md#service-down"
+
+      - alert: GlyphBlackboxDown
+        expr: up{job="blackbox"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: blackbox
+        annotations:
+          summary: "blackbox_exporter is unreachable"
+          description: "All synthetic probes are missing, including the gateway availability SLO. Fix the exporter before trusting a green dashboard."
+          runbook: "docs/10-runbooks.md#service-down"
+
+      - alert: GlyphRedisDown
+        expr: redis_up == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: redis
+        annotations:
+          summary: "Redis is down"
+          description: "Redis is rebuilt from Postgres where possible but leases and sessions degrade. Check the container and password."
+          runbook: "docs/10-runbooks.md#redis-loss"
+
+      - alert: GlyphHostDown
+        expr: up{job="node"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: host
+        annotations:
+          summary: "node-exporter is unreachable"
+          description: "Host metrics stopped. The host may be up but the exporter is not."
+          runbook: "docs/10-runbooks.md#service-down"
+
+      - alert: GlyphExporterDown
+        expr: up{job="glyph-exporter"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: exporter
+        annotations:
+          summary: "glyph-exporter is unreachable"
+          description: "Domain, backup and reconciliation metrics are missing. Check the optional observability profile."
+          runbook: "docs/10-runbooks.md#service-down"
+
+      - alert: GlyphAlertmanagerDown
+        expr: up{job="alertmanager"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: alertmanager
+        annotations:
+          summary: "Alertmanager is unreachable"
+          description: "Alerts still fire in Prometheus but are not routed. Check `docker compose logs alertmanager`."
+          runbook: "docs/10-runbooks.md#service-down"
+
+      - alert: GlyphPrometheusRuleFailures
+        expr: rate(prometheus_rule_evaluation_failures_total[15m]) > 0
+        for: 15m
+        labels:
+          severity: warning
+          service: prometheus
+        annotations:
+          summary: "Prometheus rule evaluation is failing"
+          description: "A recording or alerting rule is broken. Run `promtool check rules` on the mounted rule files."
+          runbook: "docs/10-runbooks.md#service-down"
+
+  - name: glyph-pool-indexer
+    rules:
+      - alert: GlyphIndexerStale
+        expr: glyph_pool_indexer_stale == 1
+        for: 5m
+        labels:
+          severity: critical
+          service: indexer
+        annotations:
+          summary: "Indexer snapshot is stale"
+          description: "No successful provider poll inside INDEXER_STALENESS_SECS (default 180 s). New leases cannot be issued safely."
+          runbook: "docs/10-runbooks.md#indexer-stale"
+
+      - alert: GlyphIndexerNotReady
+        expr: glyph_pool_indexer_ready == 0
+        for: 10m
+        labels:
+          severity: warning
+          service: indexer
+        annotations:
+          summary: "Indexer has not completed a full snapshot"
+          description: "Context and assignments are not both indexed. Check provider credentials and the last_error in /v1/indexer/status."
+          runbook: "docs/10-runbooks.md#indexer-stale"
+
+      - alert: GlyphIndexerPollErrors
+        expr: rate(glyph_pool_indexer_poll_errors[15m]) > 0.1
+        for: 15m
+        labels:
+          severity: warning
+          service: indexer
+        annotations:
+          summary: "Indexer provider poll error rate is elevated"
+          description: "More than one failed poll per 10 seconds on average for 15 minutes."
+          runbook: "docs/10-runbooks.md#indexer-stale"
+
+      - alert: GlyphIndexerUnauthorized
+        expr: increase(glyph_pool_indexer_unauthorized[1h]) > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: indexer
+        annotations:
+          summary: "Indexer received 401/403 from the provider"
+          description: "PROVIDER_TOKEN is missing, expired or revoked. The indexer backs off for 5 minutes between attempts."
+          runbook: "docs/10-runbooks.md#indexer-stale"
+
+  - name: glyph-pool-verifier
+    rules:
+      - alert: GlyphVerifierDivergence
+        expr: sum(glyph_verifier_divergence_count) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: verifier
+        annotations:
+          summary: "Verifier correctness divergence detected"
+          description: "At least one candidate in the last 15 minutes failed with S_CLAIM, S_ANN, S_NO_SCORE, S_INTERNAL or not_admissible. Freeze submission, preserve evidence."
+          runbook: "docs/10-runbooks.md#verifier-disagreement"
+
+      - alert: GlyphVerifierRejectSpike
+        expr: |
+          glyph:candidates:reject_ratio_10m > 0.5
+          and sum(rate(glyph_pool_candidates_rejected[10m])) > 0.02
+        for: 10m
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: "Candidate rejection ratio above 50%"
+          description: "More than 1.2 rejects/min and a majority of candidate traffic rejected for 10 minutes."
+          runbook: "docs/10-runbooks.md#candidate-reject-spike"
+
+      - alert: GlyphCandidateRejectSpike
+        expr: sum(glyph_candidate_rejects_count) > 30
+        for: 10m
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: "More than 30 candidate rejects in 15 minutes"
+          description: "Grouped by reason in glyph_candidate_rejects_count. Check the dominant reason before changing client or scheduler."
+          runbook: "docs/10-runbooks.md#candidate-reject-spike"
+
+      - alert: GlyphCandidateRejectReasonSpike
+        expr: glyph_candidate_rejects_count{reason!~"S_.*"} > 20
+        for: 10m
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: "Admission reject spike for {{ $labels.reason }}"
+          description: "A non-verifier reason (lease, duplicate, nonce, payload) is rejecting more than 20 candidates per 15 minutes."
+          runbook: "docs/10-runbooks.md#candidate-reject-spike"
+
+      - alert: GlyphVerifierNotReady
+        expr: glyph_pool_ready{job="verifier"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: verifier
+        annotations:
+          summary: "Verifier reports not ready"
+          description: "The verifier process is listening but its readiness gauge is false."
+          runbook: "docs/10-runbooks.md#service-down"
+
+  - name: glyph-pool-submitter
+    rules:
+      - alert: GlyphSubmitterBreakerOpen
+        expr: glyph_pool_submitter_breaker_open == 1
+        for: 1m
+        labels:
+          severity: critical
+          service: submitter
+        annotations:
+          summary: "Submitter circuit breaker is OPEN"
+          description: "No new submissions are being made. Do not auto-close. Follow the breaker runbook and require a human decision."
+          runbook: "docs/10-runbooks.md#submitter-breaker-open"
+
+      - alert: GlyphSubmitterBreakerTrips
+        expr: increase(glyph_pool_submitter_breaker_trips[15m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: submitter
+        annotations:
+          summary: "Submitter breaker tripped in the last 15 minutes"
+          description: "A trip occurred even if the breaker has since been reset. Inspect the reason and the last receipts."
+          runbook: "docs/10-runbooks.md#submitter-breaker-open"
+
+      - alert: GlyphSubmitterBacklogHigh
+        expr: glyph_submitter_state_backlog > 100
+        for: 30m
+        labels:
+          severity: warning
+          service: submitter
+        annotations:
+          summary: "Submitter backlog above 100 non-terminal submissions"
+          description: "Verdicts are not draining. Check provider latency and the submitter logs."
+          runbook: "docs/10-runbooks.md#submitter-breaker-open"
+
+      - alert: GlyphSubmitterNotReady
+        expr: glyph_pool_ready{job="submitter"} == 0
+        for: 10m
+        labels:
+          severity: warning
+          service: submitter
+        annotations:
+          summary: "Submitter reports not ready"
+          description: "The submitter process is listening but its readiness gauge is false."
+          runbook: "docs/10-runbooks.md#service-down"
+
+  - name: glyph-pool-accounting-payout
+    rules:
+      - alert: GlyphAccountingLedgerImbalance
+        expr: glyph_ledger_imbalance_transactions > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: accounting
+        annotations:
+          summary: "Double-entry ledger does not balance"
+          description: "At least one ledger transaction has postings that do not sum to zero. Freeze accounting and payouts; preserve the database."
+          runbook: "docs/10-runbooks.md#accounting-close-mismatch"
+
+      - alert: GlyphAccountingCloseMismatch
+        expr: glyph_pool_accounting_close_mismatch == 1
+        for: 1m
+        labels:
+          severity: critical
+          service: accounting
+        annotations:
+          summary: "Last accounting close did not complete cleanly"
+          description: "The epoch-close script recorded mismatch/error. A re-close must use the same snapshot; do not overwrite a closed cycle."
+          runbook: "docs/10-runbooks.md#accounting-close-mismatch"
+
+      - alert: GlyphAccountingReconcileMismatch
+        expr: glyph_pool_accounting_reconcile_mismatch == 1
+        for: 5m
+        labels:
+          severity: critical
+          service: accounting
+        annotations:
+          summary: "Last epoch-close reconciliation was not zero-variance"
+          description: "The epoch-close workflow recorded a variance, unmatched receipt or duplicate suspicion. Freeze payouts and reconcile before unfreezing."
+          runbook: "docs/10-runbooks.md#payout-double-send"
+
+      - alert: GlyphAccountingCloseOverdue
+        expr: |
+          (time() - glyph_epoch_last_closed_timestamp_seconds) > 777600
+          and glyph_epoch_last_closed_timestamp_seconds > 0
+        for: 1h
+        labels:
+          severity: warning
+          service: accounting
+        annotations:
+          summary: "No accounting close for more than 9 days"
+          description: "An epoch is roughly 7 days. Verify whether the epoch flipped and the close was skipped."
+          runbook: "docs/10-runbooks.md#epoch-transition"
+
+      - alert: GlyphPayoutVariance
+        expr: glyph_pool_payout_reconciliation_status{status=~"variance|unmatched_receipts|duplicate_suspected"} == 1
+        for: 5m
+        labels:
+          severity: critical
+          service: payout
+        annotations:
+          summary: "Payout reconciliation is not zero-variance ({{ $labels.status }})"
+          description: "Freeze payout intents and follow the reconciliation runbook. Never correct a duplicate on-chain."
+          runbook: "docs/10-runbooks.md#payout-double-send"
+
+      - alert: GlyphPayoutDuplicateSuspected
+        expr: glyph_payout_duplicates_count > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: payout
+        annotations:
+          summary: "Duplicate payout transaction hash detected"
+          description: "Two payout rows share a tx hash. Record an overpayment; do not rebroadcast or rewrite history."
+          runbook: "docs/10-runbooks.md#payout-double-send"
+
+      - alert: GlyphPayoutDuplicateInReport
+        expr: glyph_pool_payout_duplicate_suspicions > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: payout
+        annotations:
+          summary: "Latest reconciliation report contains duplicate suspicions"
+          description: "Inspect payout_reconciliation_reports.report and notify the approvers."
+          runbook: "docs/10-runbooks.md#payout-double-send"
+
+      - alert: GlyphPayoutReconciliationMissing
+        expr: glyph_pool_payout_closed_epochs > 0 and on() (glyph_pool_payout_reconciliation_present == 0)
+        for: 6h
+        labels:
+          severity: warning
+          service: payout
+        annotations:
+          summary: "No payout reconciliation report exists despite closed epochs"
+          description: "Run the reconciliation endpoint and store the signed report."
+          runbook: "docs/10-runbooks.md#payout-double-send"
+
+      - alert: GlyphPayoutReconciliationStale
+        expr: glyph_pool_payout_reconciliation_age_seconds > 172800
+        for: 1h
+        labels:
+          severity: warning
+          service: payout
+        annotations:
+          summary: "Payout reconciliation report is older than 48 hours"
+          description: "Re-run reconciliation after every close and after any retry."
+          runbook: "docs/10-runbooks.md#payout-double-send"
+
+  - name: glyph-pool-backup
+    rules:
+      - alert: GlyphBackupMissing
+        expr: glyph_pool_backup_present == 0
+        for: 6h
+        labels:
+          severity: warning
+          service: backup
+        annotations:
+          summary: "No backup file found"
+          description: "The backup directory is empty or not mounted into glyph-exporter. Run scripts/backup.sh and install the timer."
+          runbook: "docs/10-runbooks.md#backup-restore"
+
+      - alert: GlyphBackupFailed
+        expr: glyph_pool_backup_ok == 0 and on() (glyph_pool_backup_present == 1)
+        for: 10m
+        labels:
+          severity: critical
+          service: backup
+        annotations:
+          summary: "The last backup attempt failed"
+          description: "Read /opt/glyph-pool/state/backup-status.json and the timer journal. The previous successful dump may still be valid, but RPO is at risk."
+          runbook: "docs/10-runbooks.md#backup-restore"
+
+      - alert: GlyphBackupAgeHigh
+        expr: |
+          (time() - glyph_pool_backup_last_success_timestamp_seconds) > 93600
+          and on() (glyph_pool_backup_present == 1)
+        for: 30m
+        labels:
+          severity: warning
+          service: backup
+        annotations:
+          summary: "Last backup is older than 26 hours"
+          description: "RPO is 24 h at launch. Check the timer, the off-host hook and free disk."
+          runbook: "docs/10-runbooks.md#backup-restore"
+
+      - alert: GlyphBackupOffsiteStale
+        expr: |
+          (glyph_pool_backup_offsite_enabled == 1)
+          and on() (time() - glyph_pool_backup_offsite_timestamp_seconds > 93600)
+        for: 30m
+        labels:
+          severity: warning
+          service: backup
+        annotations:
+          summary: "Off-host backup copy is older than 26 hours"
+          description: "The local backup succeeded but the off-host hook is failing or not configured."
+          runbook: "docs/10-runbooks.md#backup-restore"
+
+      - alert: GlyphBackupVerifyFailed
+        expr: glyph_pool_restore_verify_success == 0 and on() (glyph_pool_restore_verify_present == 1)
+        for: 1h
+        labels:
+          severity: critical
+          service: backup
+        annotations:
+          summary: "Last restore verification failed"
+          description: "The backup is not proven restorable. Do not rely on it for RTO. Re-run scripts/restore-verify.sh --keep and inspect."
+          runbook: "docs/10-runbooks.md#backup-restore"
+
+      - alert: GlyphRestoreVerifyMissing
+        expr: glyph_pool_restore_verify_present == 0
+        for: 168h
+        labels:
+          severity: warning
+          service: backup
+        annotations:
+          summary: "No restore verification has been recorded in 7 days"
+          description: "A backup is not verified until a restore has been rehearsed. Run scripts/restore-verify.sh."
+          runbook: "docs/10-runbooks.md#backup-restore"
+
+      - alert: GlyphRestoreVerifyStale
+        expr: |
+          (time() - glyph_pool_restore_verify_timestamp_seconds) > 691200
+          and on() (glyph_pool_restore_verify_present == 1)
+        for: 1h
+        labels:
+          severity: warning
+          service: backup
+        annotations:
+          summary: "Restore verification is older than 8 days"
+          description: "Schedule the weekly restore test."
+          runbook: "docs/10-runbooks.md#backup-restore"
+
+      - alert: GlyphHostDiskLow
+        expr: |
+          node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint!~"/etc/(hosts|hostname|resolv.conf)|/host/(proc|sys|dev).*"}
+          /
+          node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint!~"/etc/(hosts|hostname|resolv.conf)|/host/(proc|sys|dev).*"}
+          < 0.15
+        for: 15m
+        labels:
+          severity: warning
+          service: host
+        annotations:
+          summary: "Filesystem {{ $labels.mountpoint }} has less than 15% free"
+          description: "Postgres, WAL and the backup directory share this disk. Free space before the next backup."
+          runbook: "docs/10-runbooks.md#disk-or-memory-pressure"
+
+      - alert: GlyphHostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 15m
+        labels:
+          severity: warning
+          service: host
+        annotations:
+          summary: "Less than 10% host memory available"
+          description: "Disable the observability profile before OOM-killing Postgres; see docs/09-observability.md."
+          runbook: "docs/10-runbooks.md#disk-or-memory-pressure"
+
+  - name: glyph-pool-governance
+    rules:
+      - alert: GlyphGovernanceRefreshStale
+        expr: |
+          (time() - glyph_pool_governance_last_success_timestamp_seconds) > 3600
+          and on() (glyph_pool_governance_refresh_enabled == 1)
+        for: 15m
+        labels:
+          severity: warning
+          service: governance
+        annotations:
+          summary: "Governance ingest has not succeeded for an hour"
+          description: "The proxy can still serve stored proposals. Check the governance token and Glyph API."
+          runbook: "docs/10-runbooks.md#governance-mismatch"
+
+      - alert: GlyphGovernanceError
+        expr: glyph_pool_governance_last_error == 1
+        for: 30m
+        labels:
+          severity: warning
+          service: governance
+        annotations:
+          summary: "Governance ingest reports a persistent error"
+          description: "Inspect /v1/governance/status last_error before the weekly proposal review."
+          runbook: "docs/10-runbooks.md#governance-mismatch"

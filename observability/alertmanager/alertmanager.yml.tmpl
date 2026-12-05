@@ -1,0 +1,35 @@
+# Alertmanager routes. The container entrypoint substitutes
+# __ALERT_WEBHOOK_URL__ from ALERT_WEBHOOK_URL at start-up. The Compose default
+# is a local sink, which means alerts are stored but not delivered until a real
+# webhook is configured in /opt/glyph-pool/.env.
+route:
+  receiver: default
+  group_by: [alertname, severity, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="critical"']
+      receiver: critical
+      group_wait: 10s
+      repeat_interval: 1h
+
+receivers:
+  - name: default
+    webhook_configs:
+      - url: "__ALERT_WEBHOOK_URL__"
+        send_resolved: true
+        max_alerts: 0
+  - name: critical
+    webhook_configs:
+      - url: "__ALERT_WEBHOOK_URL__"
+        send_resolved: true
+        max_alerts: 0
+
+inhibit_rules:
+  # A down service makes its latency/readiness alerts noise.
+  - source_matchers: ['alertname="GlyphServiceDown"']
+    target_matchers: ['severity=~"warning|critical"']
+    equal: [service]
+  - source_matchers: ['alertname="GlyphPostgresDown"']
+    target_matchers: ['alertname=~"GlyphAccounting.*|GlyphPayout.*"']

@@ -1,0 +1,144 @@
+# Custom Postgres collectors for facts that the Rust services do not expose as
+# counters. All queries are read-only, bounded by time or by indexed status
+# columns, and run on the primary.
+#
+# Metric names are prefixed with the query name, e.g. `glyph_candidate_rejects`
+# + `count` => glyph_candidate_rejects_count{reason="..."}.
+
+glyph_candidate_rejects:
+  master: true
+  cache_seconds: 30
+  query: |
+    SELECT COALESCE(reason, 'unknown') AS reason,
+           count(*)::float8 AS count
+      FROM candidates
+     WHERE status = 'rejected'
+       AND updated_at > now() - interval '15 minutes'
+     GROUP BY 1
+  metrics:
+    - reason:
+        usage: "LABEL"
+        description: "Verifier or admission reason code"
+    - count:
+        usage: "GAUGE"
+        description: "Rejected candidates in the last 15 minutes by reason"
+
+glyph_verifier_divergence:
+  master: true
+  cache_seconds: 30
+  query: |
+    SELECT COALESCE(reason, 'unknown') AS reason,
+           count(*)::float8 AS count
+      FROM candidates
+     WHERE status = 'rejected'
+       AND updated_at > now() - interval '15 minutes'
+       AND reason IN ('S_CLAIM', 'S_ANN', 'S_NO_SCORE', 'S_INTERNAL',
+                      'not_admissible')
+     GROUP BY 1
+  metrics:
+    - reason:
+        usage: "LABEL"
+        description: "Verifier correctness reason code"
+    - count:
+        usage: "GAUGE"
+        description: "Verifier divergence candidates in the last 15 minutes"
+
+glyph_submitter_state:
+  master: true
+  cache_seconds: 15
+  query: |
+    SELECT CASE WHEN open THEN 1 ELSE 0 END::float8 AS open,
+           COALESCE((SELECT count(*) FROM submissions
+                      WHERE status IN ('queued', 'submitted', 'pending',
+                                       'retryable')), 0)::float8 AS backlog
+      FROM submitter_state
+     WHERE singleton
+  metrics:
+    - open:
+        usage: "GAUGE"
+        description: "1 when the submitter circuit breaker is open"
+    - backlog:
+        usage: "GAUGE"
+        description: "Non-terminal submissions waiting for a verdict"
+
+glyph_ledger_imbalance:
+  master: true
+  cache_seconds: 60
+  query: |
+    SELECT count(*)::float8 AS transactions
+      FROM (
+        SELECT transaction_id
+          FROM ledger_postings
+         GROUP BY transaction_id
+        HAVING sum(amount) <> 0
+      ) bad
+  metrics:
+    - transactions:
+        usage: "GAUGE"
+        description: "Ledger transactions whose postings do not sum to zero"
+
+glyph_payout_duplicates:
+  master: true
+  cache_seconds: 60
+  query: |
+    SELECT source, count(*)::float8 AS count
+      FROM (
+        SELECT 'intent' AS source, tx_hash
+          FROM payout_intents
+         WHERE tx_hash IS NOT NULL AND btrim(tx_hash) <> ''
+         GROUP BY tx_hash
+        HAVING count(*) > 1
+        UNION ALL
+        SELECT 'legacy' AS source, tx_hash
+          FROM payouts
+         WHERE tx_hash IS NOT NULL AND btrim(tx_hash) <> ''
+         GROUP BY tx_hash
+        HAVING count(*) > 1
+      ) duplicates
+     GROUP BY source
+  metrics:
+    - source:
+        usage: "LABEL"
+        description: "Which payout table holds the duplicate hash"
+    - count:
+        usage: "GAUGE"
+        description: "Transaction hashes used by more than one payout row"
+
+glyph_epoch_last_closed:
+  master: true
+  cache_seconds: 60
+  query: |
+    SELECT COALESCE(extract(epoch FROM max(closed_at)), 0)::float8
+             AS timestamp_seconds,
+           COALESCE(max(epoch), 0)::float8 AS epoch
+      FROM epoch_cycles
+     WHERE status = 'closed'
+  metrics:
+    - timestamp_seconds:
+        usage: "GAUGE"
+        description: "Unix timestamp of the most recent closed accounting cycle"
+    - epoch:
+        usage: "GAUGE"
+        description: "Most recent closed accounting epoch"
+
+glyph_worker_leases:
+  master: true
+  cache_seconds: 30
+  query: |
+    SELECT (SELECT count(*) FROM workers WHERE status = 'active')::float8
+             AS workers_active,
+           (SELECT count(*) FROM leases
+             WHERE status IN ('issued', 'active', 'submitted', 'settled'))::float8
+             AS leases_active,
+           (SELECT count(*) FROM candidates WHERE status = 'pending')::float8
+             AS candidates_pending
+  metrics:
+    - workers_active:
+        usage: "GAUGE"
+        description: "Workers with status active"
+    - leases_active:
+        usage: "GAUGE"
+        description: "Leases not expired, rejected or retracted"
+    - candidates_pending:
+        usage: "GAUGE"
+        description: "Candidate rows waiting for a verifier verdict"
