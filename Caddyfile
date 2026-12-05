@@ -14,6 +14,18 @@
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 	}
 
+	handle /download/miner/linux {
+		redir https://github.com/glyph-pool/miner/releases/latest/download/glyph-pool-miner-linux-x86_64 302
+	}
+
+	handle /download/miner/windows {
+		redir https://github.com/glyph-pool/miner/releases/latest/download/glyph-pool-miner-windows-x86_64.exe 302
+	}
+
+	handle /download/miner/hiveos {
+		redir https://github.com/glyph-pool/miner/releases/latest/download/glyphminer-hiveos.tar.gz 302
+	}
+
 	handle /health {
 		respond "ok" 200
 	}
