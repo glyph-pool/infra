@@ -23,11 +23,11 @@ internet.
 ## One-time server bootstrap
 
 ```bash
-DEPLOY_PUBKEY="$(cat ~/.ssh/glyph-pool_deploy.pub)" \
+DEPLOY_PUBKEY="$(cat ~/.ssh/deploy_key.pub)" \
   ssh root@HOST 'DEPLOY_PUBKEY="'"$DEPLOY_PUBKEY"'" bash -s' < scripts/bootstrap.sh
 ```
 
-The script installs Docker, creates the `glyph-pool` deploy user, installs the public key, enables
+The script installs Docker, creates the `glyphpool` deploy user, installs the public key, enables
 UFW with SSH only, disables password SSH, and clones this repository to `/opt/glyph-pool/app`.
 It creates `/opt/glyph-pool/.env` with generated database/Redis/admin secrets if absent.
 
