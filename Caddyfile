@@ -27,6 +27,11 @@
 		reverse_proxy indexer:8080
 	}
 
+	handle /api/v1/indexer/inventory {
+		rewrite * /v1/indexer/inventory
+		reverse_proxy indexer:8080
+	}
+
 	handle_path /api/* {
 		reverse_proxy gateway:8080
 	}
