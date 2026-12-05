@@ -120,6 +120,33 @@ services:
     <<: *platform
     command: ["/app/governance"]
 
+  auth:
+    image: ${AUTH_IMAGE:-ghcr.io/glyph-pool/auth}:${PLATFORM_TAG:-latest}
+    restart: unless-stopped
+    env_file:
+      - ${GLYPH_POOL_ENV:-.env}
+    environment:
+      DATABASE_URL: postgres://glyph-pool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/glyph-pool
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://pool.glyphq.org}
+      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-https://pool.glyphq.org}
+      PORT: "8080"
+    expose:
+      - "8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+
   web:
     image: ghcr.io/glyph-pool/web:${WEB_TAG:-latest}
     restart: unless-stopped
@@ -146,6 +173,7 @@ services:
       - caddyconfig:/config
     depends_on:
       - gateway
+      - auth
       - web
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health | grep -q ok"]

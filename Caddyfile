@@ -18,6 +18,10 @@
 		respond "ok" 200
 	}
 
+	handle /api/auth/* {
+		reverse_proxy auth:8080
+	}
+
 	handle /api/v1/indexer/status {
 		rewrite * /v1/indexer/status
 		reverse_proxy indexer:8080

@@ -5,7 +5,7 @@ TARGET="${1:-all}"
 TAG="${2:-latest}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${GLYPH_POOL_ENV_FILE:-/opt/glyph-pool/.env}"
-PLATFORM_SERVICES=(gateway scheduler verifier indexer submitter accounting payout governance)
+PLATFORM_SERVICES=(gateway scheduler verifier indexer submitter accounting payout governance auth)
 
 if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
   echo "invalid tag" >&2
