@@ -1,0 +1,184 @@
+name: abysspool
+
+x-platform: &platform
+  image: ghcr.io/abysspool/platform:${PLATFORM_TAG:-latest}
+  restart: unless-stopped
+  env_file:
+    - ${ABYSSPOOL_ENV:-.env}
+  environment:
+    DATABASE_URL: postgres://abysspool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/abysspool
+    REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
+    GLYPH_BASE_URL: ${GLYPH_BASE_URL:-https://api.glyphq.org}
+    MINERLAB_BASE_URL: ${MINERLAB_BASE_URL:-https://qubic-sol-submit.minerlab.io}
+    PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://pool.glyphq.org}
+    RUST_LOG: ${RUST_LOG:-info}
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+  networks:
+    - internal
+  logging:
+    driver: json-file
+    options:
+      max-size: 20m
+      max-file: "3"
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: abysspool
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: abysspool
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U abysspool -d abysspool"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    command: ["sh", "-c", "redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes --appendfsync everysec"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+
+  migrate:
+    image: ghcr.io/abysspool/platform:${PLATFORM_TAG:-latest}
+    restart: "no"
+    env_file:
+      - ${ABYSSPOOL_ENV:-.env}
+    environment:
+      DATABASE_URL: postgres://abysspool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/abysspool
+    command: ["/app/migrate.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    security_opt:
+      - no-new-privileges:true
+
+  gateway:
+    <<: *platform
+    command: ["/app/gateway"]
+  scheduler:
+    <<: *platform
+    command: ["/app/scheduler"]
+  verifier:
+    <<: *platform
+    command: ["/app/verifier"]
+  indexer:
+    <<: *platform
+    command: ["/app/indexer"]
+  submitter:
+    <<: *platform
+    command: ["/app/submitter"]
+  accounting:
+    <<: *platform
+    command: ["/app/accounting"]
+  payout:
+    <<: *platform
+    command: ["/app/payout"]
+  governance:
+    <<: *platform
+    command: ["/app/governance"]
+
+  web:
+    image: ghcr.io/abysspool/web:${WEB_TAG:-latest}
+    restart: unless-stopped
+    expose:
+      - "8080"
+    networks:
+      - internal
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    expose:
+      - "8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      - gateway
+      - web
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health | grep -q ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run", "--token", "${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN is required}"]
+    depends_on:
+      caddy:
+        condition: service_healthy
+    networks:
+      - internal
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:
+  caddyconfig:
+
+networks:
+  internal:
+    driver: bridge
