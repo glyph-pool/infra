@@ -18,6 +18,16 @@
 		respond "ok" 200
 	}
 
+	handle /api/v1/accounting/* {
+		uri strip_prefix /api
+		reverse_proxy accounting:8080
+	}
+
+	handle /api/v1/payout/status {
+		uri strip_prefix /api
+		reverse_proxy payout:8080
+	}
+
 	handle /api/v1/governance/* {
 		uri strip_prefix /api
 		reverse_proxy governance:8080
