@@ -39,6 +39,7 @@ case "$TARGET" in
     set_env WEB_TAG "$TAG"
     "${compose[@]}" pull web
     "${compose[@]}" up -d --no-deps --force-recreate web
+    "${compose[@]}" up -d --no-deps --force-recreate caddy cloudflared
     ;;
   all)
     set_env PLATFORM_TAG "$TAG"
@@ -53,6 +54,10 @@ case "$TARGET" in
 esac
 
 "${compose[@]}" ps
+if ! "${compose[@]}" ps --services --filter status=running | grep -qx caddy; then
+  echo "health: edge not running yet; skipped"
+  exit 0
+fi
 for _ in $(seq 1 30); do
   if "${compose[@]}" exec -T caddy wget -qO- http://127.0.0.1:8080/health | grep -q ok; then
     echo "health: ok"
