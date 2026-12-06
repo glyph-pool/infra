@@ -29,6 +29,11 @@
 		reverse_proxy accounting:8080
 	}
 
+	handle /api/v1/settlement/* {
+		uri strip_prefix /api
+		reverse_proxy accounting:8080
+	}
+
 	handle /api/v1/payout/status {
 		uri strip_prefix /api
 		reverse_proxy payout:8080
