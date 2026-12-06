@@ -65,7 +65,7 @@ case "$TARGET" in
     for service in "${selected[@]}"; do
       [[ -n "$service" ]] || continue
       case "$service" in
-        gateway|scheduler|verifier|indexer|submitter|accounting|payout|governance|auth) ;;
+        gateway|scheduler|coordinator|verifier|indexer|submitter|accounting|payout|governance|auth) ;;
         *) echo "refusing unknown service $service" >&2; exit 2 ;;
       esac
       if [[ "$service" == "auth" ]]; then
