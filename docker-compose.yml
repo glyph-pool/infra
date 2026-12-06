@@ -202,6 +202,7 @@ services:
       # Comma-separated BetterAuth usernames/emails for ops.pool.glyphq.org.
       # Empty denies every operator (fail closed).
       OPS_ALLOWED_USERS: ${OPS_ALLOWED_USERS:-}
+      OPS_HOSTS: ${OPS_HOSTS:-ops.pool.glyphq.org,ops.glyphq.org}
     expose:
       - "3000"
     networks:
