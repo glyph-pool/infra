@@ -73,6 +73,24 @@
 	}
 }
 
+# Operator console. Host-routed into the same Next.js app; every path, including
+# /api/app/* and /api/auth/*, stays inside web:3000. The public gateway,
+# accounting, payout, governance and indexer routes above are not reachable
+# through this hostname. The app enforces its operator allowlist server-side.
+http://ops.pool.glyphq.org:8080 {
+	encode zstd gzip
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+
+	reverse_proxy web:3000
+}
+
 # Internal observability listener. This port is never published to the host and
 # must never be added to a Cloudflare tunnel ingress. Prometheus reaches the
 # per-service /metrics endpoints through these routes, so service ports stay

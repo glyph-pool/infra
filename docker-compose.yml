@@ -169,7 +169,7 @@ services:
     environment:
       DATABASE_URL: postgres://glyph-pool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/glyph-pool
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://pool.glyphq.org}
-      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-https://pool.glyphq.org}
+      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-https://pool.glyphq.org,https://ops.pool.glyphq.org}
       PORT: "8080"
     expose:
       - "8080"
@@ -198,6 +198,9 @@ services:
       GLYPH_INDEXER_URL: http://indexer:8080
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       NEXT_PUBLIC_APP_URL: ${PUBLIC_ORIGIN:-https://pool.glyphq.org}
+      # Comma-separated BetterAuth usernames/emails for ops.pool.glyphq.org.
+      # Empty denies every operator (fail closed).
+      OPS_ALLOWED_USERS: ${OPS_ALLOWED_USERS:-}
     expose:
       - "3000"
     networks:

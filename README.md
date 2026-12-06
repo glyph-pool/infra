@@ -5,10 +5,10 @@ Deployment for the Glyph Pool control plane, dashboard and Cloudflare edge.
 ## Topology
 
 ```
-Cloudflare edge (pool.glyphq.org)
-        │  Cloudflare Tunnel (outbound only)
-        ▼
-      caddy :8080 ── /api/* ──▶ gateway :8080
+Cloudflare edge: pool.glyphq.org          ops.pool.glyphq.org (operator console)
+        │  Cloudflare Tunnel (outbound only)          │
+        ▼                                             ▼
+      caddy :8080 ── /api/* ──▶ gateway :8080      web :3000
         │                     scheduler, verifier, indexer,
         │                     submitter, accounting, payout, governance
         └──────────────▶ web :3000
@@ -16,6 +16,12 @@ Cloudflare edge (pool.glyphq.org)
   postgres :5432     redis :6379     (Docker internal network only)
   caddy :9090                          (internal metrics/status only)
 ```
+
+`ops.pool.glyphq.org` is a host route in the same Caddy listener: every path on
+that host, including `/api/app/*` and `/api/auth/*`, goes to `web:3000`. It never
+reaches the public API gateway, accounting, payout, governance or indexer routes.
+The Next.js app enforces the `OPS_ALLOWED_USERS` allowlist server-side and
+returns 404/403 before serving operator data.
 
 The host exposes **only SSH**. Caddy and `cloudflared` have no published ports; Cloudflare Tunnel
 reaches Caddy over the Compose network. Postgres and Redis are never reachable from the host or the
@@ -44,6 +50,8 @@ Secrets live only in `/opt/glyph-pool/.env` (mode 0600), never in git or Actions
 | `PROVIDER_TOKEN` | partner token; empty until Phase 0 access is confirmed |
 | `CLOUDFLARE_TUNNEL_TOKEN` | tunnel connector token |
 | `PLATFORM_TAG`, `WEB_TAG` | immutable image tags set by deploys |
+| `OPS_ALLOWED_USERS` | comma-separated BetterAuth usernames/emails allowed into `ops.pool.glyphq.org`; empty denies everyone |
+| `BETTER_AUTH_TRUSTED_ORIGINS` | comma-separated origins allowed to sign in; must include both `https://pool.glyphq.org` and `https://ops.pool.glyphq.org` |
 
 `PROVIDER_TOKEN` is read by the submitter only in the target design. The scaffold does not make
 upstream calls.
@@ -69,14 +77,31 @@ Required repository secrets: `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY`, `SSH_KNO
 
 ## Cloudflare
 
-The zone `glyphq.org` is on Cloudflare. `pool.glyphq.org` must be a proxied CNAME to the tunnel:
+The zone `glyphq.org` is on Cloudflare. Both `pool.glyphq.org` and
+`ops.pool.glyphq.org` must be proxied CNAMEs to the same tunnel:
 
 ```bash
 cf tunnels create --name glyph-pool-prod --config-source cloudflare
 cf tunnels token get <tunnel-id>          # store in /opt/glyph-pool/.env
-cf tunnels config update <tunnel-id> --body '{"config":{"ingress":[{"hostname":"pool.glyphq.org","service":"http://caddy:8080"},{"service":"http_status:404"}]}}'
+cf tunnels config update <tunnel-id> --body '{"config":{"ingress":[
+  {"hostname":"pool.glyphq.org","service":"http://caddy:8080"},
+  {"hostname":"ops.pool.glyphq.org","service":"http://caddy:8080"},
+  {"service":"http_status:404"}
+]}}'
 cf -z glyphq.org dns records create --body '{"type":"CNAME","name":"pool.glyphq.org","content":"<tunnel-id>.cfargotunnel.com","proxied":true,"ttl":1}'
+cf -z glyphq.org dns records create --body '{"type":"CNAME","name":"ops.pool.glyphq.org","content":"<tunnel-id>.cfargotunnel.com","proxied":true,"ttl":1}'
 ```
+
+Both hostnames point at `caddy:8080`; Caddy splits them by `Host`. Never point a
+tunnel ingress at `web:3000` directly and never add the `:9090` listener to an
+ingress. The operator console stays private through the app's server-side
+allowlist: set `OPS_ALLOWED_USERS` and add `https://ops.pool.glyphq.org` to
+`BETTER_AUTH_TRUSTED_ORIGINS` in `/opt/glyph-pool/.env` before creating the
+`ops.pool.glyphq.org` DNS record, and verify unauthenticated requests return
+404/403, never data. Existing `.env` files keep their old value, so update them
+explicitly; the Compose defaults only apply when the key is absent.
+Optionally add a Cloudflare Access application for `ops.pool.glyphq.org` as an
+edge-level second factor; it is configured in Cloudflare, not in this repo.
 
 Do not commit the tunnel token, account ID or API token. The current host firewall allows only 22/tcp;
 there is no inbound 80/443 path. Cloudflare terminates TLS and the tunnel connects outbound.
