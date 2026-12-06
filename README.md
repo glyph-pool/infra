@@ -66,8 +66,12 @@ cd /opt/glyph-pool/app
 ./scripts/deploy.sh all <sha>
 ```
 
-`deploy.sh` updates the image tag in `/opt/glyph-pool/.env`, pulls from GHCR, runs migrations, restarts
-the target services and waits for Caddy health. The deploy user must be in the `docker` group.
+`deploy.sh` updates the image tag in `/opt/glyph-pool/.env`, pulls from GHCR, runs migrations, recreates
+the target services and waits for Caddy health, web `/api/app/health` and the pool `/health` route.
+Deploys take a lock next to the env file (`.env.lock`), so a platform, web and infra deploy cannot
+overlap and race the same container. Each recreated service removes any leftover container for that
+service first (including ones under a stale Compose project prefix), so a container-name mismatch
+does not fail the deploy. The deploy user must be in the `docker` group.
 
 GitHub Actions in `platform` and `web` build `:sha` and `:latest`, log in to GHCR on the server with the
 workflow token, then call `deploy.sh`. `infra` deploys itself by manual `workflow_dispatch` after the
