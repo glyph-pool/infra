@@ -77,7 +77,7 @@
 # /api/app/* and /api/auth/*, stays inside web:3000. The public gateway,
 # accounting, payout, governance and indexer routes above are not reachable
 # through this hostname. The app enforces its operator allowlist server-side.
-http://ops.pool.glyphq.org:8080 {
+http://ops.pool.glyphq.org:8080, http://ops.glyphq.org:8080 {
 	encode zstd gzip
 
 	header {
