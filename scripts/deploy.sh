@@ -123,6 +123,10 @@ case "$TARGET" in
     ;;
   services)
     # Incremental deploy: caller passes the exact service names that changed.
+    if [[ -z "${SELECTED_SERVICES//,/}" ]]; then
+      echo "no services selected; nothing to deploy"
+      exit 0
+    fi
     set_env PLATFORM_TAG "$TAG"
     "${compose[@]}" up -d postgres redis
     IFS=',' read -r -a selected <<< "$SELECTED_SERVICES"
