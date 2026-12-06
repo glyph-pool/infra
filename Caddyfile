@@ -94,6 +94,10 @@
 		rewrite * /metrics
 		reverse_proxy scheduler:8080
 	}
+	handle /metrics/coordinator {
+		rewrite * /metrics
+		reverse_proxy coordinator:8080
+	}
 	handle /metrics/verifier {
 		rewrite * /metrics
 		reverse_proxy verifier:8080

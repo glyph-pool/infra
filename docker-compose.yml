@@ -17,7 +17,8 @@ x-platform: &platform
     SCHEDULER_URL: ${SCHEDULER_URL:-http://scheduler:8080}
     VERIFIER_URL: ${VERIFIER_URL:-http://verifier:8080}
     SCHEDULER_TOKEN: ${SCHEDULER_TOKEN:?SCHEDULER_TOKEN is required}
-    LEASE_NONCE_COUNT: ${LEASE_NONCE_COUNT:-1}
+    LEASE_NONCE_COUNT: ${LEASE_NONCE_COUNT:-4096}
+    LEASE_PARENT_NONCE_COUNT: ${LEASE_PARENT_NONCE_COUNT:-4096}
     SUBMITTER_MODE: ${SUBMITTER_MODE:-disabled}
     SUBMITTER_TOKEN: ${SUBMITTER_TOKEN:-}
     CANARY_IDENTITIES: ${CANARY_IDENTITIES:-}
@@ -110,6 +111,31 @@ services:
     <<: *platform
     image: ${PLATFORM_IMAGE:-ghcr.io/glyph-pool/platform}:scheduler-${PLATFORM_TAG:-latest}
     command: ["/app/scheduler"]
+  coordinator:
+    restart: unless-stopped
+    image: ${PLATFORM_IMAGE:-ghcr.io/glyph-pool/platform}:coordinator-${PLATFORM_TAG:-latest}
+    command: ["/app/coordinator"]
+    environment:
+      DATABASE_URL: postgres://glyph-pool:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/glyph-pool
+      GATEWAY_URL: http://gateway:8080
+      INDEXER_URL: http://indexer:8080
+      SCHEDULER_URL: http://scheduler:8080
+      SUBMITTER_URL: http://submitter:8080
+      RUST_LOG: ${RUST_LOG:-info}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
   verifier:
     <<: *platform
     image: ${PLATFORM_IMAGE:-ghcr.io/glyph-pool/platform}:verifier-${PLATFORM_TAG:-latest}

@@ -6,7 +6,7 @@ TAG="${2:-latest}"
 SELECTED_SERVICES="${3:-}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${GLYPH_POOL_ENV_FILE:-/opt/glyph-pool/.env}"
-PLATFORM_SERVICES=(gateway scheduler verifier indexer submitter accounting payout governance)
+PLATFORM_SERVICES=(gateway scheduler coordinator verifier indexer submitter accounting payout governance)
 AUTH_SRC="${AUTH_SRC:-/opt/glyph-pool/platform-auth-src}"
 AUTH_IMAGE="${AUTH_IMAGE:-ghcr.io/glyph-pool/auth}"
 
