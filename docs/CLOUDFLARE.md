@@ -179,3 +179,24 @@ See `docs/BACKUP.md` for dump format, encryption, and restore drills.
 | Turnstile always fails | widget hostname, secret/site key pair, clock skew, verification egress |
 | Stale stats | cache rule ordering; purge only the affected URL |
 | Certificate error in direct mode | ports 80/443 reachable, ACME challenge not blocked by WAF |
+
+## Scaffold resources already created
+
+These exist in the `main account` account under the `glyphq.org` zone:
+
+| Resource | Name | Notes |
+| --- | --- | --- |
+| Worker | `glyph-pool-web` | custom domain `pool.glyphq.org`, deployed from `main` |
+| R2 bucket | `glyph-pool-releases` | private, release artifacts |
+| R2 bucket | `glyph-pool-task-artifacts` | private, content-addressed task data |
+| R2 bucket | `glyph-pool-backups` | private, encrypted database dumps |
+| Queue | `glyph-pool-payouts` | signer intents; consumer not wired yet |
+| Queue | `glyph-pool-provider-retries` | deferred provider retries; consumer not wired yet |
+
+Not provisioned yet: the pool Worker, Durable Object namespaces, Hyperdrive,
+Turnstile widget, and the private scorer Tunnel. Those need the pool Worker
+entrypoint and a production Postgres connection first.
+
+The SvelteKit web Worker is deployed with Wrangler (`bunx wrangler deploy`)
+because the `cf` CLI does not yet support SvelteKit projects. `cf` is used for
+auth, DNS, R2, queues, and account operations.
