@@ -1,31 +1,35 @@
-# Locally-managed Cloudflare Tunnel configuration.
+# Locally-managed Cloudflare Tunnel configuration for the origin VPS.
 #
-# Token-managed tunnels configured in the Zero Trust dashboard do not use this
-# file; the compose `tunnel` profile passes CLOUDFLARE_TUNNEL_TOKEN instead.
+# Production web and pool run on Cloudflare Workers and do not use this tunnel.
+# This tunnel exposes only private origin services: the native scorer and an
+# operator-only Grafana. No pool/web hostname belongs here.
 #
 # To use this file:
-#   1. cloudflared tunnel create glyph-pool
+#   1. cloudflared tunnel create glyph-pool-origin
 #   2. Copy the generated <UUID>.json credentials next to this file.
 #   3. Replace the UUID below and mount both files into the cloudflared
-#      container (see docs/CLOUDFLARE.md).
-#   4. cloudflared tunnel route dns glyph-pool pool.glyphq.org
-#      cloudflared tunnel route dns glyph-pool api.pool.glyphq.org
+#      service on the VPS.
+#   4. cloudflared tunnel route dns glyph-pool-origin scorer-origin.pool.internal
+#      cloudflared tunnel route dns glyph-pool-origin grafana.pool.internal
+#   5. Protect both hostnames with Cloudflare Access.
 
 tunnel: REPLACE_WITH_TUNNEL_UUID
 credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_UUID.json
 
 ingress:
-  - hostname: pool.glyphq.org
-    service: http://caddy:80
+  - hostname: scorer-origin.pool.internal
+    service: http://127.0.0.1:4100
     originRequest:
-      connectTimeout: 30s
-      httpHostHeader: pool.glyphq.org
+      connectTimeout: 5s
+      httpHostHeader: scorer-origin.pool.internal
+      # The pool Worker calls this route with an Access service token and
+      # SCORER_SHARED_SECRET. Never publish it on a public hostname.
 
-  - hostname: api.pool.glyphq.org
-    service: http://caddy:80
+  - hostname: grafana.pool.internal
+    service: http://127.0.0.1:3001
     originRequest:
-      connectTimeout: 30s
-      httpHostHeader: api.pool.glyphq.org
-      # WebSocket upgrades and streaming bodies pass through unchanged.
+      connectTimeout: 10s
+      httpHostHeader: grafana.pool.internal
+      # Protect with Cloudflare Access, operator emails only.
 
   - service: http_status:404
