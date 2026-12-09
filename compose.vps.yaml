@@ -1,0 +1,13 @@
+# API-only VPS overlay.
+#
+# The scorer is not deployed yet, so the pool must not wait for it. Start only
+# the data plane and the pool; do not start web, Caddy, or the scorer on this
+# host. cloudflared runs as a host service and forwards the public API hostname
+# to 127.0.0.1:4000.
+services:
+  pool:
+    depends_on: !reset
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
