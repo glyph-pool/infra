@@ -1,93 +1,87 @@
 # Cloudflare architecture and configuration
 
-Cloudflare is the only public ingress. Caddy answers on the private `edge`
-network, and the data plane (Postgres, Redis, scorer) has no route in or out.
+Production is Cloudflare-first: the web app and the Hono pool API run on
+Workers, the mining WebSocket lives in a Durable Object, PostgreSQL is reached
+through Hyperdrive, and artifacts live in R2. Cloudflare Tunnel is used only for
+private origin services on the VPS: the native scorer, the isolated payout
+signer, and operator-only dashboards.
 
 ```
-miner / browser
+browser / miner
       |
-   Cloudflare edge  (TLS, WAF, rate limits, Turnstile, cache)
-      |
-  cloudflared  ── outbound tunnel ──>  Caddy :80
-      |                                   |        |
-      |                                   |        +--> web:3000
-      |                                   +-----------> pool:4000
-      |
-  R2 (releases, task artifacts, backups)  <── pool / operators
+  Cloudflare edge  (TLS, WAF, rate limits, Turnstile, cache)
+      |                         |
+  web Worker             pool Worker + Durable Objects
+                                  |        |         |
+                             Hyperdrive   R2     private Tunnel
+                                  |        |         |
+                              PostgreSQL   |     origin VPS:
+                                           |     scorer :4100
+                                           |     payout signer
+                                           |     Grafana (Access)
 ```
 
-Direct mode replaces `cloudflared` with a public A/AAAA record and lets Caddy
-obtain certificates on 80/443. Everything else is identical.
+There is no public origin for web or pool. The VPS receives no inbound ports;
+`cloudflared` dials out. Local Docker Compose remains the parity environment and
+is documented in `docs/DEPLOY.md`.
 
 ## DNS
 
 | Record | Type | Target | Proxy |
 | --- | --- | --- | --- |
-| `pool` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied |
-| `api` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied |
+| `pool` | Worker custom domain | `glyph-pool-web` Worker | Proxied |
+| `api.pool` | Worker custom domain | `glyph-pool-api` Worker | Proxied |
+| `scorer-origin` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied |
+| `grafana` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied, Access |
 
-Direct mode: `pool` and `api` A/AAAA records point at the host. For the first
-Caddy certificate issuance, either keep the records DNS-only until ACME
-succeeds (then enable the proxy) or use DNS-01/Cloudflare Origin CA. Proxying
-is required for WAF, Turnstile, rate limiting, and cache; enable it with
-Full (strict) once Caddy has a valid certificate. Keep a grey-cloud record
-only for an explicit, temporary diagnostic or the initial challenge.
+Do not point `pool` or `api.pool` at the VPS. The Workers custom domains are the
+production ingress. The scorer hostname is private: require a Cloudflare Access
+service token and keep the Worker→scorer route out of public DNS documentation.
 
-## Tunnel
+## Workers
+
+- `web`: SvelteKit adapter-cloudflare. Deploy from `main` only.
+- `pool`: Hono Worker plus `MiningSession` and `ProviderFeed` Durable Objects.
+  Deploy from `main` only, after `dev` verification.
+- Build and bindings are described in `web/docs/CLOUDFLARE.md` and
+  `pool/docs/CLOUDFLARE.md`.
+- Secrets are set with `wrangler secret put` per environment. Never put
+  `PROVIDER_API_TOKEN`, `BETTER_AUTH_SECRET`, or Turnstile secrets in the
+  repository or in `wrangler.jsonc`.
+- Hyperdrive connects the pool Worker to PostgreSQL. Keep transactions short and
+  never hold one across a provider call.
+- Durable Objects own per-session and per-tenant state. No Worker global holds a
+  miner session or provider cursor.
+
+## Tunnel (origin only)
 
 ### Remotely-managed tunnel (recommended)
 
-1. Zero Trust → Networks → Tunnels → Create tunnel.
-2. Add public hostnames:
-   - `pool.glyphq.org` → `http://caddy:80`
-   - `api.pool.glyphq.org` → `http://caddy:80`
-3. Put the tunnel token in `CLOUDFLARE_TUNNEL_TOKEN` in `.env`.
-4. Start with the profile:
+1. Zero Trust → Networks → Tunnels → Create tunnel on the origin VPS.
+2. Add private hostnames:
+   - `scorer-origin.pool.internal` → `http://127.0.0.1:4100`
+   - `grafana.pool.internal` → `http://127.0.0.1:3001`
+3. Protect both with Cloudflare Access. The pool Worker authenticates to the
+   scorer with a service token plus its own `SCORER_SHARED_SECRET`.
+4. Put the tunnel token in the VPS service environment, never in the repo.
+5. Do not route `pool.glyphq.org` or `api.pool.glyphq.org` through this tunnel.
 
-```bash
-docker compose --env-file .env --profile tunnel up -d
-```
+### Local/staging tunnel
 
-The container runs `cloudflared tunnel --no-autoupdate --metrics 0.0.0.0:20241 run`.
-Readiness can be checked from another container on the edge network:
-`wget -qO- http://cloudflared:20241/ready`; the image is minimal and has no
-shell, so compose does not define a healthcheck for it.
-
-### Locally-managed tunnel
-
-1. `cloudflared tunnel login`
-2. `cloudflared tunnel create glyph-pool`
-3. `cloudflared tunnel route dns glyph-pool pool.glyphq.org`
-4. `cloudflared tunnel route dns glyph-pool api.pool.glyphq.org`
-5. Copy [`../cloudflare/tunnel.yml.example`](../cloudflare/tunnel.yml.example)
-   to `cloudflare/tunnel.yml`, fill in the UUID, and place the credentials JSON
-   next to it. Both are gitignored.
-6. Add a compose override that mounts both files into the `cloudflared`
-   service and runs `tunnel --config /etc/cloudflared/tunnel.yml run`.
-
-With Tunnel, the origin is HTTP:
-
-```dotenv
-POOL_SITE_ADDRESS=http://pool.glyphq.org
-API_SITE_ADDRESS=http://api.pool.glyphq.org
-BIND_ADDR=127.0.0.1
-```
-
-`cloudflared` reaches `caddy:80` over the `edge` network. Do not publish Caddy
-on a public interface in this mode.
+The Compose `tunnel` profile is for local and staging parity only. It tunnels
+Caddy on the private edge network, not production. See `docs/DEPLOY.md` §6.
 
 ## TLS and HTTP policy
 
-- Edge TLS terminates at Cloudflare. The zone SSL/TLS mode does not change the
-  local Tunnel `Service URL`: an HTTP origin stays HTTP regardless of
-  Automatic, Full, or Full (strict). Keep Automatic SSL/TLS (recommended) or
-  Full; choose Full (strict) when Caddy serves a valid certificate over HTTPS
-  (`POOL_SITE_ADDRESS=https://...`).
+- Edge TLS terminates at Cloudflare. Workers are the public web/API origin; the
+  private origin Tunnel to the scorer stays HTTP. Keep Automatic SSL/TLS
+  (recommended) or Full; use Full (strict) only where a valid origin certificate
+  exists.
 - Enable Always Use HTTPS, HSTS (short max-age first), TLS 1.3, minimum TLS
   1.2.
 - Disable HTML rewriting (Rocket Loader, email obfuscation) on `api`.
-- Set a maximum upload size at the edge that matches Caddy: 2 MB web, 4 MB
-  API. Task artifacts never pass through the API; they are fetched from R2.
+- Set a maximum upload size at the edge: 2 MB web, 4 MB API. Task artifacts
+  never pass through the API; they are fetched from R2.
 
 ## WAF
 
@@ -171,13 +165,14 @@ See `docs/BACKUP.md` for dump format, encryption, and restore drills.
   service token. They are not on the public `pool`/`api` hosts and their
   compose ports bind to loopback by default.
 - Create one Access service token per CI system; rotate on staff departure.
-- Do not put Postgres, Redis, Prometheus, or the scorer behind a Tunnel.
+- Never tunnel Postgres, Redis, or Prometheus. The scorer Tunnel is private and
+  protected by Access plus a service token; only the pool Worker calls it.
 
 ## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
-| `502`/`1033` | cloudflared connected? Caddy healthy? `docker compose logs cloudflared caddy` |
+| `502`/`1033` | origin `cloudflared` connected? scorer healthy? check `scorer` logs on the VPS |
 | `524` | pool request exceeded edge timeout; check pool latency and provider retries |
 | `1015` | rate limit hit; inspect rule and client behaviour before raising |
 | WebSocket closes repeatedly | heartbeat interval vs edge idle timeout; check `flush_interval` and pool logs |

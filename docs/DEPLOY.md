@@ -1,8 +1,12 @@
 # Deploying Glyph Pool
 
-This stack runs the whole product on one Docker host for development, staging,
-or a small production deployment. Each service is an independent repository
-built from a sibling checkout.
+This stack runs the whole product on one Docker host for **local development and
+staging**. Production is split: the web app and Hono pool API run on Cloudflare
+Workers, while the scorer and payout signer run on the origin VPS. Each service
+is an independent repository built from a sibling checkout.
+
+Work on `dev`; deploy only from `main`, after the change is verified locally and
+on `dev`.
 
 ```
 glyph-pool/
@@ -24,9 +28,9 @@ glyph-pool/
   API, and (direct mode) ACME.
 
 No Qubic node is deployed or contacted anywhere. Mining lifecycle traffic goes
-only to `PROVIDER_BASE_URL`. The pool, scorer, Postgres, and Redis are
-long-lived services and stay on Docker; only the web app has an optional
-Workers/Pages build exercised outside this compose file.
+only to `PROVIDER_BASE_URL`. In production, the web and pool Workers call the
+provider directly; the origin VPS hosts the native scorer and the isolated payout
+signer behind a private Cloudflare Tunnel. Compose is the local parity stack.
 
 ## 2. Environment
 
@@ -65,6 +69,44 @@ Key variables:
 | `R2_*` | Object storage endpoint, scoped keys, buckets |
 | `METRICS_TOKEN` | Bearer token for the pool `/metrics` endpoint |
 | `OTEL_*` | Tracing export; disabled unless configured |
+
+## 2.1 Production topology and access
+
+| Layer | Runtime | Deploy trigger |
+| --- | --- | --- |
+| Web | Cloudflare Worker (`web`) | merge to `main` |
+| Pool API / WS | Cloudflare Worker + Durable Objects (`pool`) | merge to `main` |
+| Scorer | Origin VPS, private Tunnel | merge to `main` |
+| Payout signer | Origin VPS, isolated process | manual approval on `main` |
+| PostgreSQL | Managed Postgres or VPS Postgres via Hyperdrive | migrations on `main` |
+| Artifacts | R2 | deploy/release workflow |
+
+Origin host: `root@104.105.20.204` (replace with a non-root deploy user after
+bootstrap). Use an SSH key for automation. The root password is bootstrap-only
+and must never be committed, pasted into CI, or stored in this repository.
+
+Local deployment credentials belong in `~/.config/glyph-pool/deploy.env`
+(mode `0600`), not in `infra/.env`:
+
+```dotenv
+DEPLOY_HOST=104.105.20.204
+DEPLOY_USER=root
+DEPLOY_SSH_KEY_PATH=~/.ssh/glyph-pool-prod
+```
+
+Bootstrap only:
+
+```sh
+ssh-copy-id -i ~/.ssh/glyph-pool-prod.pub root@104.105.20.204
+ssh -i ~/.ssh/glyph-pool-prod root@104.105.20.204 'install -d -m 700 /root/.ssh'
+```
+
+After the key works, disable password SSH and create a non-root deploy user. The
+production deploy workflow must use the key from GitHub Environment secrets, not
+the password.
+
+Cloudflare deployment details are in [CLOUDFLARE.md](CLOUDFLARE.md): Workers,
+Durable Objects, Hyperdrive, R2, Turnstile, and the private scorer tunnel.
 
 ## 3. Local bootstrap
 
