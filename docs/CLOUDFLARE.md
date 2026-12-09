@@ -1,48 +1,48 @@
 # Cloudflare architecture and configuration
 
-Production is Cloudflare-first: the web app and the Hono pool API run on
-Workers, the mining WebSocket lives in a Durable Object, PostgreSQL is reached
-through Hyperdrive, and artifacts live in R2. Cloudflare Tunnel is used only for
-private origin services on the VPS: the native scorer, the isolated payout
-signer, and operator-only dashboards.
+Production is hybrid today: the web app is a Cloudflare Worker; the Hono pool API
+is the Bun service on the origin VPS behind a private Tunnel; PostgreSQL and
+Redis live on that VPS; artifacts live in R2. The Worker + Durable Objects pool
+layout is the migration target. Cloudflare Tunnel currently exposes only the
+private API, scorer, payout signer, and operator dashboards.
 
 ```
 browser / miner
       |
   Cloudflare edge  (TLS, WAF, rate limits, Turnstile, cache)
       |                         |
-  web Worker             pool Worker + Durable Objects
-                                  |        |         |
-                             Hyperdrive   R2     private Tunnel
-                                  |        |         |
-                              PostgreSQL   |     origin VPS:
-                                           |     scorer :4100
-                                           |     payout signer
-                                           |     Grafana (Access)
+  web Worker  ── /api/* proxy ── private Tunnel ── origin VPS:
+      |                                              pool :4000
+      |                                              PostgreSQL / Redis
+      |                                              scorer :4100 (not yet)
+      |                                              payout signer (not yet)
+      |                                              Grafana (Access)
+      └── R2 artifacts
 ```
 
-There is no public origin for web or pool. The VPS receives no inbound ports;
+There is no public origin for web or the API. The VPS receives no inbound ports;
 `cloudflared` dials out. Local Docker Compose remains the parity environment and
-is documented in `docs/DEPLOY.md`.
+is documented in `docs/DEPLOY.md`; the VPS runbook is `docs/VPS.md`.
 
 ## DNS
 
 | Record | Type | Target | Proxy |
 | --- | --- | --- | --- |
 | `pool` | Worker custom domain | `glyph-pool-web` Worker | Proxied |
-| `api.pool` | Worker custom domain | `glyph-pool-api` Worker | Proxied |
+| `api.pool` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied |
 | `scorer-origin` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied |
 | `grafana` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied, Access |
 
-Do not point `pool` or `api.pool` at the VPS. The Workers custom domains are the
-production ingress. The scorer hostname is private: require a Cloudflare Access
-service token and keep the Worker→scorer route out of public DNS documentation.
+`pool` is the Worker custom domain. `api.pool` resolves to the private Tunnel and
+must not expose a public origin port. The scorer hostname stays private behind
+Cloudflare Access plus a service token.
 
 ## Workers
 
 - `web`: SvelteKit adapter-cloudflare. Deploy from `main` only.
-- `pool`: Hono Worker plus `MiningSession` and `ProviderFeed` Durable Objects.
-  Deploy from `main` only, after `dev` verification.
+- `pool`: currently Bun/Hono on the VPS behind the Tunnel; the Hono Worker plus
+  `MiningSession` and `ProviderFeed` Durable Objects is the target. Deploy from
+  `main` only, after `dev` verification.
 - Build and bindings are described in `web/docs/CLOUDFLARE.md` and
   `pool/docs/CLOUDFLARE.md`.
 - Secrets are set with `wrangler secret put` per environment. Never put
@@ -59,12 +59,13 @@ service token and keep the Worker→scorer route out of public DNS documentation
 
 1. Zero Trust → Networks → Tunnels → Create tunnel on the origin VPS.
 2. Add private hostnames:
+   - `api.pool.glyphq.org` → `http://127.0.0.1:4000`
    - `scorer-origin.pool.internal` → `http://127.0.0.1:4100`
    - `grafana.pool.internal` → `http://127.0.0.1:3001`
 3. Protect both with Cloudflare Access. The pool Worker authenticates to the
    scorer with a service token plus its own `SCORER_SHARED_SECRET`.
 4. Put the tunnel token in the VPS service environment, never in the repo.
-5. Do not route `pool.glyphq.org` or `api.pool.glyphq.org` through this tunnel.
+5. Do not route `pool.glyphq.org` through this tunnel; it is the web Worker.
 
 ### Local/staging tunnel
 
