@@ -6,7 +6,11 @@ ENV_FILE ?= .env
 CONFIG_ENV_FILE ?= $(if $(wildcard $(ENV_FILE)),$(ENV_FILE),.env.example)
 COMPOSE_FLAGS := --env-file $(ENV_FILE)
 
-.PHONY: up down logs ps config backup
+# The pool checkout owns the schema and the drizzle-kit migration command.
+POOL_DIR ?= ../pool
+BUN ?= bun
+
+.PHONY: up down logs ps config backup db-up db-down db-migrate
 
 up:
 	$(COMPOSE) $(COMPOSE_FLAGS) up -d --build
@@ -22,6 +26,25 @@ ps:
 
 config:
 	$(COMPOSE) --env-file $(CONFIG_ENV_FILE) config
+
+# Data-plane only: the local auth/integration dependencies. `--wait` blocks
+# until both healthchecks pass, so a following migration sees a ready database.
+db-up:
+	$(COMPOSE) $(COMPOSE_FLAGS) up -d --wait postgres redis
+
+# Stop the data plane without deleting named volumes. Use `make down` for the
+# whole stack.
+db-down:
+	$(COMPOSE) $(COMPOSE_FLAGS) stop postgres redis
+
+# Schema changes belong to the pool repository. DATABASE_URL wins when already
+# set; otherwise it is derived from the same POSTGRES_* values compose uses,
+# pointed at the loopback-published port.
+db-migrate:
+	@env_file="$(abspath $(ENV_FILE))"; \
+	if [ -f "$$env_file" ]; then . "$$env_file"; fi; \
+	url="$${DATABASE_URL:-postgres://$${POSTGRES_USER:-glyph}:$${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in $(ENV_FILE) or DATABASE_URL}@127.0.0.1:$${POSTGRES_HOST_PORT:-5432}/$${POSTGRES_DB:-glyph_pool}}"; \
+	DATABASE_URL="$$url" $(BUN) run --cwd "$(POOL_DIR)" db:migrate
 
 # Writes an encrypted-ready custom-format dump. See docs/BACKUP.md for
 # encryption, upload, retention, and restore.
