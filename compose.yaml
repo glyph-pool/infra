@@ -69,17 +69,7 @@ services:
     networks:
       - backend
     healthcheck:
-      test:
-        [
-          "CMD",
-          "curl",
-          "--fail",
-          "--silent",
-          "--show-error",
-          "--max-time",
-          "2",
-          "http://127.0.0.1:4100/healthz",
-        ]
+      test: ["CMD", "glyph-scorer", "healthcheck", "--url", "http://127.0.0.1:4100/healthz"]
       interval: 10s
       timeout: 3s
       retries: 6
