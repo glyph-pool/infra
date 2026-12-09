@@ -119,6 +119,11 @@ make ps
 On a fresh database the pool needs its schema first; run the migration step below
 before the first request. Re-running `make up` after migrating is safe.
 
+For the host-run auth slice (data plane in Docker, pool/web/TUI under Bun), follow
+[LOCAL_AUTH.md](LOCAL_AUTH.md). `make db-up` / `make db-down` manage only
+Postgres and Redis, and `make db-migrate` runs the pool's migration against the
+local database.
+
 Local URLs:
 
 | Surface | URL |
@@ -157,10 +162,11 @@ DATABASE_URL='postgres://glyph:<password>@127.0.0.1:5432/glyph_pool' \
 ```
 
 Apply migrations before starting or upgrading the pool, and before adding pool
-replicas. In CI/staging, run the same command from the release checkout over
-private connectivity (VPN, bastion, or a runner with database access). There
-is no migration service in compose by design: migrations are a release step,
-not a long-running container.
+replicas. From `infra/`, `make db-migrate` performs the same call and derives
+`DATABASE_URL` from `infra/.env` unless it is already set. In CI/staging, run
+the same command from the release checkout over private connectivity (VPN,
+bastion, or a runner with database access). There is no migration service in
+compose by design: migrations are a release step, not a long-running container.
 
 If `POSTGRES_PASSWORD` is not URL-safe, percent-encode it in `DATABASE_URL` or
 use separate `PG*` variables for psql tooling.

@@ -26,6 +26,7 @@ infra/
 │   ├── provisioning/             # datasource + dashboard provider
 │   └── dashboards/               # committed dashboard JSON
 ├── docs/
+│   ├── LOCAL_AUTH.md
 │   ├── DEPLOY.md
 │   ├── CLOUDFLARE.md
 │   ├── BACKUP.md
@@ -90,6 +91,9 @@ Details and production guidance: [`docs/DEPLOY.md`](docs/DEPLOY.md).
 | `make logs` | Follow logs for all running services |
 | `make ps` | Show service and health status |
 | `make config` | Render and validate the compose model |
+| `make db-up` | Start Postgres and Redis and wait for health |
+| `make db-down` | Stop Postgres and Redis, keeping volumes |
+| `make db-migrate` | Run the pool's drizzle migrations against the local database |
 | `make backup` | Write a custom-format Postgres dump to `backups/` |
 
 Optional profiles:
@@ -136,6 +140,8 @@ access anywhere in this stack.
 
 ## Documentation
 
+- [`docs/LOCAL_AUTH.md`](docs/LOCAL_AUTH.md) — local Postgres/Redis, migrations,
+  pool/web startup, signup/signin, browser cookies, TUI bearer login.
 - [`docs/DEPLOY.md`](docs/DEPLOY.md) — bootstrap, migrations, ingress modes,
   scaling, resources, upgrades.
 - [`docs/CLOUDFLARE.md`](docs/CLOUDFLARE.md) — DNS, Tunnel, WAF, Turnstile,
