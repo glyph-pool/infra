@@ -51,7 +51,7 @@ cd /opt/glyph-pool/infra
 docker compose -f compose.yaml -f compose.vps.yaml --env-file .env \
   up -d postgres redis
 docker compose -f compose.yaml -f compose.vps.yaml --env-file .env \
-  run --rm pool bun run db:migrate
+  run --rm migrator
 docker compose -f compose.yaml -f compose.vps.yaml --env-file .env \
   up -d pool
 curl -fsS http://127.0.0.1:4000/healthz
