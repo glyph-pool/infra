@@ -1,28 +1,46 @@
 # Locally-managed Cloudflare Tunnel configuration for the origin VPS.
 #
-# Production web and pool run on Cloudflare Workers and do not use this tunnel.
-# This tunnel exposes only private origin services: the native scorer and an
-# operator-only Grafana. No pool/web hostname belongs here.
+# Canonical production topology: the web is a Cloudflare Worker at
+# https://pool.glyphq.org. This tunnel is origin-only: it exposes the VPS pool
+# API at api.pool.glyphq.org plus private operator hostnames. It must never
+# carry pool.glyphq.org or a web origin.
+#
+# The pool API listens on 127.0.0.1:4000. The scorer and Grafana hostnames are
+# for future/operator surfaces and stay private behind Cloudflare Access.
 #
 # To use this file:
 #   1. cloudflared tunnel create glyph-pool-origin
 #   2. Copy the generated <UUID>.json credentials next to this file.
 #   3. Replace the UUID below and mount both files into the cloudflared
 #      service on the VPS.
-#   4. cloudflared tunnel route dns glyph-pool-origin scorer-origin.pool.internal
+#   4. cloudflared tunnel route dns glyph-pool-origin api.pool.glyphq.org
+#      cloudflared tunnel route dns glyph-pool-origin scorer-origin.pool.internal
 #      cloudflared tunnel route dns glyph-pool-origin grafana.pool.internal
-#   5. Protect both hostnames with Cloudflare Access.
+#   5. Protect the private hostnames with Cloudflare Access. The API hostname
+#      is public because miner/TUI WebSocket clients connect to it directly;
+#      protect it with WAF and rate limits, not Access.
+#
+# The compose `tunnel` profile is a separate, dev-only tunnel that fronts
+# Caddy. Do not reuse this file or that profile for production.
 
 tunnel: REPLACE_WITH_TUNNEL_UUID
 credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_UUID.json
 
 ingress:
+  - hostname: api.pool.glyphq.org
+    service: http://127.0.0.1:4000
+    originRequest:
+      connectTimeout: 5s
+      httpHostHeader: api.pool.glyphq.org
+      # Public API and miner WebSocket entry point. This is the Worker's
+      # API_ORIGIN. Keep auth and mutating routes under WAF/rate limits.
+
   - hostname: scorer-origin.pool.internal
     service: http://127.0.0.1:4100
     originRequest:
       connectTimeout: 5s
       httpHostHeader: scorer-origin.pool.internal
-      # The pool Worker calls this route with an Access service token and
+      # The pool calls this route with an Access service token and
       # SCORER_SHARED_SECRET. Never publish it on a public hostname.
 
   - hostname: grafana.pool.internal

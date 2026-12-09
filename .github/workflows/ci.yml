@@ -12,6 +12,13 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    env:
+      # `.env.example` intentionally leaves required secrets empty; compose
+      # interpolation needs non-empty CI-only values to validate the model.
+      POSTGRES_PASSWORD: ci-postgres-password
+      BETTER_AUTH_SECRET: ci-only-better-auth-secret-0123456789abcdef
+      PROVIDER_TOKEN: ci-provider-token
+      GRAFANA_ADMIN_PASSWORD: ci-grafana-password
     steps:
       - uses: actions/checkout@v4
 
@@ -20,6 +27,13 @@ jobs:
           docker compose --env-file .env.example config --quiet
           docker compose --env-file .env.example \
             --profile tunnel --profile observability config --quiet
+
+      - name: Check examples ship no placeholder secrets
+        run: |
+          if grep -Eq '^(POSTGRES_PASSWORD|BETTER_AUTH_SECRET|PROVIDER_TOKEN|GRAFANA_ADMIN_PASSWORD|TURNSTILE_SECRET_KEY)=[^[:space:]]' .env.example; then
+            echo "required secret examples must be empty" >&2
+            exit 1
+          fi
 
       - name: Parse YAML files
         run: |

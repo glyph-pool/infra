@@ -11,6 +11,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    environment:
+      # Production fails closed on an empty or partial Turnstile pair unless
+      # the operator sets an explicit, documented opt-out.
+      TURNSTILE_OPT_OUT: ${TURNSTILE_OPT_OUT:-false}
 
   migrator:
     build:

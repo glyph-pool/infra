@@ -1,8 +1,12 @@
 # Operations runbooks
 
-Every runbook assumes the stack is managed with `docker compose --env-file
-.env`. Capture logs and state before restarting anything; the pool persists
-assignments and idempotency keys, but in-memory evidence is lost on restart.
+Every runbook assumes the **local Docker Compose** stack is managed with
+`docker compose --env-file .env`, unless it names the production VPS. Production
+is a Cloudflare Worker (`pool.glyphq.org`) plus a VPS pool API reached through
+the origin-only Tunnel (`api.pool.glyphq.org` → `127.0.0.1:4000`); there is no
+Caddy on the VPS. Capture logs and state before restarting anything; the pool
+persists assignments and idempotency keys, but in-memory evidence is lost on
+restart.
 
 Common commands:
 
@@ -167,41 +171,63 @@ was automatic. Re-run the restore drill if promotion touched a restored copy.
 
 ## Certificate or Tunnel failure
 
-**Direct mode (Caddy ACME)**
+### Production origin Tunnel (API)
+
+**Symptoms**: Cloudflare 502/1033 on `api.pool.glyphq.org`, Worker
+`/api/*` returning 502, `cloudflared` disconnected, hostname not resolving,
+WebSocket refused.
+
+1. On the VPS, check the `cloudflared` systemd service and its logs; confirm the
+   Tunnel token is present, current, and scoped to the API tunnel.
+2. Confirm ingress is still `api.pool.glyphq.org` → `http://127.0.0.1:4000` and
+   that no web/pool hostname was added to it.
+3. Confirm DNS is a proxied CNAME to `<tunnel-id>.cfargotunnel.com`, not a stale
+   A/AAAA record.
+4. Verify the pool locally: `curl -fsS http://127.0.0.1:4000/readyz`,
+   `curl -fsS http://127.0.0.1:4000/healthz`, and
+   `curl -fsS http://127.0.0.1:4000/v1/public/status`. Check container health,
+   Postgres, and Redis as above.
+5. Restart `cloudflared` once; if it still fails, recreate the tunnel
+   credentials and update the token on the host.
+6. Cloudflare Access misconfiguration affects only the private operator
+   hostnames; it presents as a login loop or 403, not a 502. The API hostname is
+   intentionally reachable by miner/TUI clients, so do not add Access to it.
+
+**Recovery**: `https://api.pool.glyphq.org/readyz`,
+`https://api.pool.glyphq.org/healthz`, and
+`https://pool.glyphq.org/api/auth/get-session` return 200, WebSocket handshake succeeds,
+and no origin port is publicly reachable.
+
+### Local compose tunnel (developer stack)
+
+This tunnel fronts local Caddy and is not the production path.
+
+1. `docker compose --env-file .env ps cloudflared caddy` and read
+   `cloudflared` logs.
+2. Verify `CLOUDFLARE_TUNNEL_TOKEN` is present and not expired/rotated, and
+   that the dev tunnel's ingress still points at `http://caddy:80`.
+3. Confirm the dev DNS records are proxied CNAMEs to the dev tunnel, not stale
+   A records.
+4. Check Caddy health and the origin from the edge network; the cloudflared
+   image has no shell, so use a temporary container or Caddy health.
+5. Restart `cloudflared`; if it still fails, recreate the tunnel credentials
+   and update the token.
+
+### Local direct TLS (Caddy ACME, developer stack)
 
 **Symptoms**: browser TLS errors, Caddy logs `obtain certificate`, failed
 HTTP-01/TLS-ALPN challenge, expired certificate.
 
-1. Verify 80/443/tcp (and 443/udp for HTTP/3) reach the host; ACME cannot
+1. Verify 80/443/tcp (and 443/udp for HTTP/3) reach the local host; ACME cannot
    complete behind a closed firewall.
 2. Check DNS points at this host and is not blocked by a proxy during issuance.
 3. Confirm Caddy's data volume is intact (`caddy-data`); deleting it forces
    re-issuance and can hit rate limits.
 4. Restart Caddy once and watch logs. If issuance is rate-limited, wait for the
    window; do not hammer.
-5. As a stopgap, move ingress to Cloudflare Tunnel and switch the site
-   addresses to `http://`.
-
-**Tunnel mode**
-
-**Symptoms**: Cloudflare 502/1033, `cloudflared` disconnected, hostname not
-resolving, WebSocket refused.
-
-1. `docker compose --env-file .env ps cloudflared caddy` and read
-   `cloudflared` logs.
-2. Verify `CLOUDFLARE_TUNNEL_TOKEN` is present and not expired/rotated, and
-   that the tunnel's public hostnames still point at `http://caddy:80`.
-3. Confirm DNS records are proxied CNAMEs to the tunnel, not stale A records.
-4. Check Caddy health and the origin directly from the edge network:
-   `docker compose exec cloudflared ...` is not available (no shell); use a
-   temporary container on the edge network or `caddy` health.
-5. Restart `cloudflared`; if it still fails, recreate the tunnel credentials
-   and update the token.
-6. Cloudflare Access misconfiguration presents as a login loop or 403, not a
-   502; check the Access application and service token separately.
-
-**Recovery**: `https://pool.glyphq.org/` returns 200, API health 200, HSTS
-present, WebSocket handshake succeeds, certificate expiry is in the future.
+5. As a stopgap, use the local compose tunnel profile with `http://` site
+   addresses, or stop Caddy and use the origin tunnel from `docs/VPS.md`.
 
 **After**: verify Cloudflare WAF/rate-limit rules did not cause the failure;
-record the edge status page reference.
+record the edge status page reference. Confirm no web hostname was added to the
+production Tunnel.

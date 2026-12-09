@@ -1,8 +1,11 @@
 # VPS API deployment
 
-Status: scaffold production path for the first auth slice. The web remains a
-Cloudflare Worker; the VPS runs the Hono pool API, PostgreSQL, and Redis. The
-native scorer and payout signer are not deployed yet.
+Status: canonical production path for the pool API. The web is a Cloudflare
+Worker at `https://pool.glyphq.org`; the VPS runs the Hono pool API,
+PostgreSQL, and Redis. The API is published only through a Cloudflare Tunnel
+hostname `https://api.pool.glyphq.org` backed by `127.0.0.1:4000`. There is no
+Caddy and no public HTTP port on this host. The native scorer and payout signer
+are not deployed yet.
 
 ## Host
 
@@ -10,6 +13,8 @@ native scorer and payout signer are not deployed yet.
 - Deployment branch: `main`, after local and `dev` verification.
 - No inbound public ports are required. `cloudflared` runs on the host and
   connects out to Cloudflare.
+- Postgres and Redis stay on the private Docker network and loopback debug
+  ports. Never publish or tunnel them.
 
 ## Layout
 
@@ -31,33 +36,162 @@ POSTGRES_PASSWORD=<random>
 POSTGRES_USER=glyph
 POSTGRES_DB=glyph_pool
 BETTER_AUTH_SECRET=<48 random bytes, base64>
-PUBLIC_API_BASE_URL=https://api.pool.glyphq.org
 PUBLIC_WEB_URL=https://pool.glyphq.org
-COOKIE_DOMAIN=.pool.glyphq.org
+API_ORIGIN=https://api.pool.glyphq.org
+COOKIE_DOMAIN=
+ADMIN_USER_IDS=
 PROVIDER_BASE_URL=https://provider.example
 PROVIDER_TOKEN=<provider partner token>
 TURNSTILE_SECRET_KEY=<Turnstile secret>
-GRAFANA_ADMIN_PASSWORD=<local only>
-SCORER_URL=http://scorer:4100
+TURNSTILE_SITE_KEY=<Turnstile site key>
+TURNSTILE_OPT_OUT=false
+# SCORER_URL= (set only when the private scorer is deployed)
 ```
 
-`API_SITE_ADDRESS`/`POOL_SITE_ADDRESS` are unused by this overlay; no Caddy is
-started. Do not commit `.env`.
+- Compose maps `PUBLIC_WEB_URL` to both the pool's `WEB_ORIGIN` and
+  `BETTER_AUTH_URL`. Browser auth is same-origin through the Worker's `/api/*`
+  proxy, so the public auth URL is the web origin, not the API hostname.
+- Keep `COOKIE_DOMAIN` empty: the browser never calls the API hostname and the
+  session cookie stays host-only. If an operator deliberately shares sessions
+  with the API host, the pool accepts only the exact `.pool.glyphq.org` value.
+  Never set `.glyphq.org`.
+- `API_ORIGIN` is consumed by the web Worker, not the pool. It is the API
+  Tunnel hostname and is never exposed to the browser.
+- `ADMIN_USER_IDS` is a comma-separated list of immutable better-auth user IDs.
+  Never use usernames; a signup or rename cannot claim admin.
+- `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` must be a coherent pair from
+  one widget. Production rejects a partial pair unless
+  `TURNSTILE_OPT_OUT=true` is the documented opt-out.
+- `API_SITE_ADDRESS`/`POOL_SITE_ADDRESS` are not used by this overlay; no Caddy
+  is started and no web is built here.
+
+Do not commit `.env`.
 
 ## Start and migrate
 
+The pool image and the migrator image are pinned by digest per release. Keep a
+small release override alongside the compose files:
+
+```yaml
+# compose.release.yaml — pin the images; no build on the host
+services:
+  pool:
+    image: ${POOL_IMAGE:?set POOL_IMAGE to a digest}
+    build: !reset null
+  migrator:
+    image: ${POOL_MIGRATOR_IMAGE:?set POOL_MIGRATOR_IMAGE to a digest}
+    build: !reset null
+```
+
+The release environment adds the two digest variables:
+
+```dotenv
+POOL_IMAGE=registry.example/glyph-pool/pool@sha256:<digest>
+POOL_MIGRATOR_IMAGE=registry.example/glyph-pool/pool-migrator@sha256:<digest>
+```
+
+First deploy and every upgrade run migrations before the new API starts:
+
 ```bash
 cd /opt/glyph-pool/infra
-docker compose -f compose.yaml -f compose.vps.yaml --env-file .env \
-  up -d postgres redis
-docker compose -f compose.yaml -f compose.vps.yaml --env-file .env \
-  run --rm migrator
-docker compose -f compose.yaml -f compose.vps.yaml --env-file .env \
-  up -d pool
-curl -fsS http://127.0.0.1:4000/healthz
+docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+  --env-file .env --env-file .env.release pull pool migrator
+docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+  --env-file .env --env-file .env.release up -d postgres redis
+docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+  --env-file .env --env-file .env.release run --rm migrator
+docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+  --env-file .env --env-file .env.release up -d --no-build pool
 ```
 
 The pool publishes only `127.0.0.1:4000`.
+
+## Health and readiness
+
+```bash
+# Liveness: process and HTTP loop
+curl -fsS http://127.0.0.1:4000/healthz
+
+# Readiness: Postgres, committed migration journal, Redis when configured
+curl -fsS http://127.0.0.1:4000/readyz
+
+# Public status through the API itself
+curl -fsS http://127.0.0.1:4000/v1/public/status
+
+docker compose -f compose.yaml -f compose.vps.yaml --env-file .env \
+  exec -T postgres sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+docker compose -f compose.yaml -f compose.vps.yaml --env-file .env \
+  exec -T redis redis-cli ping
+```
+
+- `/healthz` is **liveness only**: it returns 200 while the Bun process and its
+  HTTP loop are running. It does not check Postgres or Redis.
+- `/readyz` is implemented and checks Postgres, that the committed Drizzle
+  journal is applied exactly, and Redis when `REDIS_URL` is configured. A 503
+  means the API must not receive new traffic. Compose and Docker healthchecks
+  probe `/readyz`.
+- The process fails closed at startup when Postgres is unreachable.
+- Gate rollout on: migrator exited 0, `/readyz` 200, Postgres `pg_isready`
+  accepting, Redis `PONG`, `/v1/public/status` 200, successful sign-in on a
+  canary, and clean pool logs.
+
+Upgrade only after the checks above pass on the new image. If they fail, use the
+rollback procedure below.
+
+## Upgrade and rollback
+
+Keep each release's pinned digests in a dated environment file, for example
+`/opt/glyph-pool/releases/2026-12-09.env`. `.env.release` holds the current
+`POOL_IMAGE` and `POOL_MIGRATOR_IMAGE`; the dated copy is the rollback target.
+Do not overwrite a dated file during an upgrade.
+
+### Upgrade
+
+1. Take a fresh encrypted backup of Postgres and copy it off-host per
+   `docs/BACKUP.md`. Copy the current `.env.release` to a dated file under
+   `/opt/glyph-pool/releases/` before changing anything.
+2. Review the migrations in the new pool release. Migrations are forward-only;
+   destructive or non-backward-compatible changes require an expand/contract
+   release before the API change.
+3. Write the new digests into `.env.release` with the new `POOL_IMAGE` and
+   `POOL_MIGRATOR_IMAGE` values (never `latest`).
+4. Pull both pinned images and confirm the digests match the release file.
+5. Run the new migrator once and require exit status 0.
+6. Recreate the API with `up -d --no-build pool`.
+7. Verify health and readiness checks above, then the public path through the
+   Tunnel: `https://api.pool.glyphq.org/healthz`,
+   `https://api.pool.glyphq.org/v1/public/status`, and
+   `https://pool.glyphq.org/api/auth/get-session`.
+
+```bash
+# Upgrade to the new release file
+docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+  --env-file .env --env-file .env.release pull pool migrator
+docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+  --env-file .env --env-file .env.release run --rm migrator
+docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+  --env-file .env --env-file .env.release up -d --no-build pool
+```
+
+### Rollback
+
+1. Stop the API before changing images:
+   `docker compose ... --env-file .env --env-file .env.release stop pool`.
+2. If the failed release applied a schema change that the previous image cannot
+   read or write, restore the pre-upgrade backup before starting the previous
+   image. Do not run an old image against an incompatible schema; migrations
+   are not automatically reversible.
+3. Start the previous release file's digest:
+
+   ```bash
+   docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+     --env-file .env --env-file /opt/glyph-pool/releases/<previous>.env up -d --no-build pool
+   ```
+
+4. Re-run the health and readiness checks (migrator state is unchanged unless
+   the backup was restored; then rerun the previous migrator).
+5. Verify the Tunnel path and a canary sign-in. Record the rollback reason,
+   digest, and whether the database was restored.
 
 ## Cloudflare Tunnel
 
@@ -69,23 +203,29 @@ api.pool.glyphq.org -> http://127.0.0.1:4000
 
 Create the DNS CNAME `api.pool` to `<tunnel-id>.cfargotunnel.com` (proxied).
 Run `cloudflared` as a systemd service with the tunnel token stored in a
-root-owned `0600` environment file; never put the token in this repository.
+root-owned `0600` environment file; never put the token in this repository. For
+a locally-managed tunnel, use `cloudflare/tunnel.yml.example`. Do not add a
+`pool.glyphq.org` rule; the web is a Worker.
 
 Verify:
 
 ```bash
 curl -fsS https://api.pool.glyphq.org/healthz
 curl -fsS https://api.pool.glyphq.org/v1/public/status
+curl -fsS https://pool.glyphq.org/api/auth/get-session   # Worker same-origin proxy
 ```
 
 ## Web
 
-The web Worker remains at `https://pool.glyphq.org` and uses
-`PUBLIC_API_BASE_URL=https://api.pool.glyphq.org`. Deploy it from `main` after
-the API health check passes. The API must allow the web origin through
-`WEB_ORIGIN`; the current CORS/trusted-origin configuration uses that value.
+The web Worker is deployed separately from `web/` and attached to the custom
+domain `https://pool.glyphq.org`. It calls this API through
+`API_ORIGIN=https://api.pool.glyphq.org`; the browser uses same-origin
+`/api/*` and never sees the API hostname. The Worker maps `/api/auth/*`
+unchanged and `/api/v1/*` to `/v1/*`. Deploy the Worker from `main` after the
+API checks pass. The pool allows the web origin through `WEB_ORIGIN`.
 
 ## Out of scope
 
 Scorer, share sessions, provider ingestion, ledger, payouts, and web-on-VPS.
 Add them only after their repositories have real implementations and tests.
+Caddy is not part of this deployment.

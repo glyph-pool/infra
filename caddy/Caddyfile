@@ -1,11 +1,17 @@
 {
 	admin off
-	# Caddy terminates TLS only in direct deployments. Behind Cloudflare
-	# Tunnel the origin is plain HTTP and the edge terminates TLS, so the
-	# site addresses below default to http://.
+	# LOCAL DEVELOPMENT ONLY. This Caddyfile is used by infra/compose.yaml for
+	# the developer stack. It is not deployed to the VPS and is not part of the
+	# production topology: the web is a Cloudflare Worker at pool.glyphq.org and
+	# the API is reached through a Cloudflare Tunnel at api.pool.glyphq.org ->
+	# 127.0.0.1:4000.
+	#
+	# Caddy terminates TLS only in local direct-TLS experiments. Behind the dev
+	# Tunnel the origin is plain HTTP and the edge terminates TLS, so the site
+	# addresses below default to http://.
 	#
 	# Set POOL_SITE_ADDRESS / API_SITE_ADDRESS to https://... when Caddy owns
-	# 80/443 directly. Automatic HTTPS then obtains and renews certificates.
+	# 80/443 in the local stack. Automatic HTTPS then obtains certificates.
 }
 
 (security_headers) {
@@ -24,7 +30,7 @@
 	encode zstd gzip
 }
 
-# Public web application.
+# Local web application (developer stack only).
 {$POOL_SITE_ADDRESS:http://pool.glyphq.org} {
 	import compression
 	import security_headers
@@ -38,7 +44,7 @@
 	reverse_proxy web:3000
 }
 
-# Public API and miner WebSocket endpoint.
+# Local API and miner WebSocket endpoint (developer stack only).
 {$API_SITE_ADDRESS:http://api.pool.glyphq.org} {
 	import compression
 	import security_headers

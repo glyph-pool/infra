@@ -2,9 +2,13 @@
 
 ## Zones
 
+This table describes the **local Docker Compose** stack. Production is a
+Cloudflare Worker at `pool.glyphq.org` plus an origin-only Cloudflare Tunnel to
+the VPS API at `127.0.0.1:4000`; Caddy is not deployed there.
+
 | Zone | Members | Exposure |
 | --- | --- | --- |
-| Edge | `caddy`, `cloudflared` | Public only through Cloudflare or 80/443 in direct mode |
+| Edge (local) | `caddy`, `cloudflared` | Loopback or Cloudflare; developer stack only |
 | Application | `pool`, `web` | `backend` + `edge` networks; loopback debug ports |
 | Data plane | `postgres`, `redis`, `scorer` | `backend` network only, no default route |
 | Observability | `prometheus`, `grafana` | `backend`; loopback ports; Grafana via Access only |
@@ -19,8 +23,8 @@ the internet join `edge`. Redis and Postgres are never published beyond
 
 - `.env` is gitignored and must be `chmod 600`. Production should source values
   from a secret manager or Docker secrets, not a long-lived file on the host.
-- No secret is baked into an image or passed as a build arg. The web build arg
-  contains only the public API URL.
+- No secret is baked into an image or passed as a build arg. The web build args
+  contain only public values: the same-origin web URL and the Turnstile site key.
 - Required secrets and rotation expectations:
 
 | Secret | Notes |
@@ -30,7 +34,7 @@ the internet join `edge`. Redis and Postgres are never published beyond
 | `PROVIDER_TOKEN` | Provider API token; least-privilege tenant scope |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Tunnel credential; rotate on host or staff changes |
 | `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | Scoped per workload (pool, backup, releases) |
-| `TURNSTILE_SECRET_KEY` | Turnstile server verification |
+| `TURNSTILE_SECRET_KEY` / `TURNSTILE_SITE_KEY` | Coherent Turnstile pair; required in production unless `TURNSTILE_OPT_OUT=true` |
 | `PAYOUT_SIGNER_TOKEN` | Short-lived; never the KMS key itself |
 | `METRICS_TOKEN` | Internal scrape bearer token |
 | `GRAFANA_ADMIN_PASSWORD` | Change before enabling the profile |
@@ -46,18 +50,22 @@ the internet join `edge`. Redis and Postgres are never published beyond
 
 ## Network exposure
 
-- Only Caddy follows `BIND_ADDR` (default `127.0.0.1`). Every other published
-  port — web, pool, scorer, Postgres, Redis, Prometheus, Grafana — is
-  hard-coded to loopback, so a public edge cannot expose the data plane.
-- Direct mode is the only reason to use `BIND_ADDR=0.0.0.0`; then expose only
-  80/443 in the host firewall. Never expose 3000/4000/4100/5432/6379/9090/3001.
-- Tunnel mode publishes nothing publicly; `cloudflared` is outbound-only.
+- Only Caddy follows `BIND_ADDR` (default `127.0.0.1`) in the local compose
+  stack. Every other published port — web, pool, scorer, Postgres, Redis,
+  Prometheus, Grafana — is hard-coded to loopback, so a local edge cannot
+  expose the data plane.
+- Production has no Caddy and no public VPS HTTP port. The web is a Worker; the
+  API is reachable only through the Cloudflare Tunnel from `127.0.0.1:4000`.
+- Never expose 3000/4000/4100/5432/6379/9090/3001 on the VPS or the internet.
+- `cloudflared` is outbound-only. Verify no inbound firewall rule forwards the
+  pool or data-plane ports.
 - Docker publishes ports bypassing some host firewall tools; verify with an
   external port scan after any `BIND_ADDR` change.
-- Caddy is the only HTTP entry point. It applies HSTS, nosniff, frame denial,
-  referrer policy, a restrictive permissions policy, body limits, and JSON
-  access logs. The web app owns its CSP; do not add a conflicting CSP at Caddy
-  without testing hydration and third-party assets.
+- In the local stack, Caddy is the only HTTP entry point. It applies HSTS,
+  nosniff, frame denial, referrer policy, a restrictive permissions policy,
+  body limits, and JSON access logs. Production edge policy (TLS, WAF, headers)
+  lives at Cloudflare and in the Worker; the web app owns its CSP, so do not add
+  a conflicting CSP at Caddy without testing hydration and third-party assets.
 - WebSocket upgrades are allowed by design. Authenticate the handshake, bound
   message size, enforce heartbeats, and rate-limit connection attempts at the
   edge.
@@ -67,23 +75,30 @@ the internet join `edge`. Redis and Postgres are never published beyond
 
 ## Authentication and authorization
 
-- better-auth 1.7.x: username + password, bearer tokens for the TUI, admin
-  plugin. Passwords are hashed by the library; never store or log them.
-- Username-only signup uses the synthetic address
-  `<username>@id.glyph-pool.invalid`. It is not a mailbox and must never be
-  used for password reset delivery; reset flows use the authenticated session.
-- Cookies: `Secure`, `HttpOnly`, `SameSite=Lax` (or stricter where compatible),
-  `COOKIE_DOMAIN=.glyphq.org` in production so web and API share a session.
-  Never widen the cookie domain beyond the product zone.
-- `BETTER_AUTH_URL` and `WEB_ORIGIN` must be the canonical HTTPS origins; do
-  not reflect arbitrary `Origin` headers.
-- Turnstile is enforced on sign-up, sign-in, password reset, and other
-  credential-changing forms. Verify server-side; fail closed on verification
-  errors.
-- The TUI stores the `set-auth-token` response in `Bun.secrets`, not in a
-  plaintext file or shell history. Tokens are revocable and bound to a session.
-- Admin routes require the admin role; do not rely on obscurity. Audit admin
-  actions.
+- better-auth 1.7.x: username + password and the admin plugin. Passwords are
+  hashed by the library; never store or log them.
+- Browser auth is same-origin through the Worker's `/api/*` proxy. The pool
+  never issues a browser bearer session token; `set-auth-token` is absent,
+  removed from CORS exposure, and stripped by the proxy.
+- Username-only signup uses the server-derived synthetic address
+  `<username>@id.glyph-pool.invalid`. The client email payload is ignored. It is
+  not a mailbox and must never be used for password reset delivery.
+- Usernames are immutable, including through admin update endpoints.
+- Cookies: `Secure`, `HttpOnly`, `SameSite=Lax`. The session cookie is host-only
+  for `pool.glyphq.org` by default; keep `COOKIE_DOMAIN` empty. If deliberately
+  shared with the API host, production accepts only `.pool.glyphq.org`. Never
+  use `.glyphq.org`; that leaks the session to unrelated subdomains.
+- `BETTER_AUTH_URL` and `WEB_ORIGIN` must be the same canonical HTTPS web
+  origin; do not reflect arbitrary `Origin` headers.
+- Turnstile is enforced on sign-up only. The site key and secret are a coherent
+  pair in production unless `TURNSTILE_OPT_OUT=true` is explicitly documented.
+  Verify server-side; fail closed on verification errors.
+- Auth rate limiting uses shared Redis storage and fails closed when Redis is
+  unavailable. Trust only `cf-connecting-ip` unless `TRUSTED_PROXY_CIDRS`
+  names another proxy that appends `X-Forwarded-For`.
+- Admin bootstrap is configuration by immutable better-auth user ID
+  (`ADMIN_USER_IDS`), never by username. Usernames and signups cannot claim the
+  role. Admin routes require the admin role; audit admin actions.
 
 ## Payout signer isolation
 
@@ -108,8 +123,13 @@ the internet join `edge`. Redis and Postgres are never published beyond
 - Turnstile and rate limits are not a substitute for authentication or
   server-side authorization.
 - Keep the Tunnel token scoped to one tunnel; delete unused tunnels and
-  credentials.
-- Do not put Postgres, Redis, Prometheus, or the scorer behind a Tunnel.
+  credentials. The production Tunnel carries the API hostname and private
+  operator hostnames only, never the web hostname.
+- Do not put Postgres, Redis, or Prometheus behind a Tunnel. The scorer may use
+  a private Tunnel hostname only when it is Access-protected and reachable by
+  the pool with a service token.
+- Turnstile site and secret keys are a pair from one widget; store the secret
+  only in the pool environment and rotate both values together.
 - Verify proxied DNS: grey-cloud records bypass WAF/Turnstile and are not
   supported for production hostnames.
 

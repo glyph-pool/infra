@@ -25,6 +25,13 @@ ps:
 	$(COMPOSE) $(COMPOSE_FLAGS) ps
 
 config:
+	@set -a; \
+	if [ -f "$(CONFIG_ENV_FILE)" ]; then . "$(CONFIG_ENV_FILE)"; fi; \
+	set +a; \
+	POSTGRES_PASSWORD="$${POSTGRES_PASSWORD:-config-only-postgres-password}" \
+	BETTER_AUTH_SECRET="$${BETTER_AUTH_SECRET:-config-only-better-auth-secret-0123456789}" \
+	PROVIDER_TOKEN="$${PROVIDER_TOKEN:-config-only-provider-token}" \
+	GRAFANA_ADMIN_PASSWORD="$${GRAFANA_ADMIN_PASSWORD:-config-only-grafana-password}" \
 	$(COMPOSE) --env-file $(CONFIG_ENV_FILE) config
 
 # Data-plane only: the local auth/integration dependencies. `--wait` blocks

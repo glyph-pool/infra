@@ -106,13 +106,21 @@ services:
       DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
-      BETTER_AUTH_URL: ${PUBLIC_API_BASE_URL:-https://api.pool.glyphq.org}
+      # Browser auth is same-origin: the web proxy serves /api/* at the web
+      # origin, so better-auth's public URL is the web origin, not the API host.
+      BETTER_AUTH_URL: ${PUBLIC_WEB_URL:-https://pool.glyphq.org}
       WEB_ORIGIN: ${PUBLIC_WEB_URL:-https://pool.glyphq.org}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
       SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-604800}
+      ADMIN_USER_IDS: ${ADMIN_USER_IDS:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      # Local/staging compose may opt out explicitly; the VPS overlay defaults
+      # this to false so a production pool refuses an empty Turnstile pair.
+      TURNSTILE_OPT_OUT: ${TURNSTILE_OPT_OUT:-true}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
       PROVIDER_BASE_URL: ${PROVIDER_BASE_URL:-https://provider.example}
-      PROVIDER_API_TOKEN: ${PROVIDER_TOKEN:-}
+      PROVIDER_API_TOKEN: ${PROVIDER_TOKEN:?set PROVIDER_TOKEN in .env}
       PROVIDER_TENANT_ID: ${PROVIDER_TENANT_ID:-}
       PROVIDER_REQUEST_TIMEOUT_MS: ${PROVIDER_REQUEST_TIMEOUT_MS:-10000}
       PROVIDER_ASSIGNMENT_POLL_MS: ${PROVIDER_ASSIGNMENT_POLL_MS:-30000}
@@ -141,12 +149,14 @@ services:
       - backend
       - edge
     healthcheck:
+      # /healthz is liveness only; deployment health must use /readyz, which
+      # checks Postgres, the migration journal, and Redis when configured.
       test:
         [
           "CMD",
           "bun",
           "-e",
-          "fetch('http://127.0.0.1:4000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+          "fetch('http://127.0.0.1:4000/readyz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
         ]
       interval: 15s
       timeout: 5s
@@ -158,7 +168,6 @@ services:
     build:
       context: ${WEB_CONTEXT:-../web}
       args:
-        PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-https://api.pool.glyphq.org}
         PUBLIC_TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
     restart: unless-stopped
     logging: *default-logging
@@ -170,6 +179,8 @@ services:
       HOST: 0.0.0.0
       PORT: "3000"
       ORIGIN: ${PUBLIC_WEB_URL:-https://pool.glyphq.org}
+      # Server-only upstream for the same-origin /api/* proxy.
+      API_ORIGIN: ${API_ORIGIN:-https://api.pool.glyphq.org}
     expose:
       - "3000"
     ports:
@@ -185,6 +196,10 @@ services:
       start_period: 20s
 
   caddy:
+    # LOCAL DOCKER COMPOSE ONLY. Caddy is the developer edge: it is never
+    # deployed to the VPS or used in production. The production web is a
+    # Cloudflare Worker and the production API is reached through the
+    # origin-only Cloudflare Tunnel at api.pool.glyphq.org -> 127.0.0.1:4000.
     image: caddy:2-alpine
     restart: unless-stopped
     logging: *default-logging
@@ -218,6 +233,10 @@ services:
       start_period: 10s
 
   cloudflared:
+    # DEV-ONLY local parity tunnel. It fronts local Caddy and its remote ingress
+    # is not the production topology. Production runs cloudflared on the VPS
+    # with api.pool.glyphq.org -> 127.0.0.1:4000 and private operator
+    # hostnames; see cloudflare/tunnel.yml.example.
     image: cloudflare/cloudflared:latest
     profiles: ["tunnel"]
     restart: unless-stopped

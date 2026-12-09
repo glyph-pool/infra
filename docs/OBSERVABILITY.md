@@ -4,7 +4,7 @@ Three signal classes, deliberately minimal at scaffold stage:
 
 | Signal | Source | Collection |
 | --- | --- | --- |
-| Metrics | pool `/metrics`, scorer `/metrics` | Prometheus (compose profile `observability`) |
+| Metrics | pool `/metrics`, scorer `/metrics` (documented targets; neither endpoint is implemented yet) | Prometheus (compose profile `observability`) |
 | Traces | pool OTel SDK; scorer OTLP when enabled | External OTLP endpoint, not provisioned here |
 | Logs | all containers to stdout/stderr | Docker `json-file` with rotation; ship off-host in production |
 
@@ -15,16 +15,18 @@ They must be derived from a measured baseline and the product's error budget.
 
 Prometheus config: [`../prometheus/prometheus.yml`](../prometheus/prometheus.yml).
 
-- `pool:4000/metrics` — API, provider lifecycle, assignments, SSE reconnects,
-  WebSocket sessions, share verdicts, ledger, Postgres/Redis pool health.
-- `scorer:4100/metrics` — scoring latency, throughput, queue depth, errors.
+- `pool:4000/metrics` — target: API, provider lifecycle, assignments, SSE
+  reconnects, WebSocket sessions, share verdicts, ledger, Postgres/Redis pool
+  health. Not implemented yet.
+- `scorer:4100/metrics` — target: scoring latency, throughput, queue depth,
+  errors. Not implemented yet.
 - Prometheus self-scrape.
 
-The pool's metrics endpoint requires `Authorization: Bearer $METRICS_TOKEN`
-when `METRICS_TOKEN` is set. Prometheus does not expand environment variables;
-provision the token as a file and uncomment the `authorization` block, or keep
-the endpoint unreachable outside the backend network. Never put the token in
-`prometheus.yml` committed to git.
+When implemented, the pool's metrics endpoint will require
+`Authorization: Bearer $METRICS_TOKEN` when `METRICS_TOKEN` is set. Prometheus
+does not expand environment variables; provision the token as a file and
+uncomment the `authorization` block, or keep the endpoint unreachable outside
+the backend network. Never put the token in `prometheus.yml` committed to git.
 
 Start the profile:
 
@@ -53,7 +55,9 @@ Metric naming convention: lowercase snake_case with a stable subsystem prefix
   success, hashrate report freshness.
 - **Saturation**: scorer queue depth/CPU, pool event-loop lag, Postgres
   connections and slow queries, Redis memory and evictions.
-- **Edge**: Caddy 4xx/5xx by route, request body rejections, TLS renewal.
+- **Edge**: Cloudflare Worker/API Tunnel 4xx/5xx, WAF and rate-limit hits,
+  Worker proxy failures. Local Caddy request and body-rejection metrics are
+  developer-stack only.
 
 Do not add alerts for metrics before the metric exists and has a baseline.
 
@@ -93,10 +97,12 @@ Never log tokens, cookies, password material, full provider payloads, or wallet
 addresses tied to payout signing. Redaction is enforced in the pool logger; do
 not add raw body logging.
 
-Caddy access logs are JSON on stdout, one line per request. Keep the client IP
-handling in mind behind Cloudflare: Caddy sees `CF-Connecting-IP` and
-`X-Forwarded-For` from `cloudflared`. Only trust those headers from the edge
-network.
+Caddy access logs are JSON on stdout, one line per request, in the local
+compose stack only. Keep the client IP handling in mind behind Cloudflare: in
+the local tunnel profile Caddy sees `CF-Connecting-IP` and `X-Forwarded-For`
+from `cloudflared`. Only trust those headers from the edge network. Production
+request logs come from Cloudflare (Worker observability/Logpush) and the VPS
+pool, not Caddy.
 
 ## Grafana
 
@@ -118,7 +124,8 @@ Dashboard intent (build after metrics exist):
    handshake/resume failures, hashrate freshness.
 5. **Data layer** — Postgres connections/locks/slow queries, Redis memory,
    evictions, persistence errors.
-6. **Edge** — Caddy request/error rates, TLS expiry.
+6. **Edge** — Cloudflare Worker/Tunnel request and error rates (local Caddy
+   only in the developer stack).
 
 Keep dashboards read-only in Grafana (`allowUiUpdates: false`); commit JSON
 exports to `grafana/dashboards/` instead of editing in the UI.

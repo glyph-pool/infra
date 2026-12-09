@@ -1,9 +1,18 @@
 # Deploying Glyph Pool
 
-This stack runs the whole product on one Docker host for **local development and
-staging**. Production is split: the web app and Hono pool API run on Cloudflare
-Workers, while the scorer and payout signer run on the origin VPS. Each service
-is an independent repository built from a sibling checkout.
+This stack runs the product on one Docker host for **local development and
+staging**. Production is split:
+
+- The web is a Cloudflare Worker at `https://pool.glyphq.org`. It proxies
+  browser `/api/*` calls to the API origin.
+- The Hono pool API runs on the origin VPS at `127.0.0.1:4000`, exposed only
+  through a Cloudflare Tunnel hostname `https://api.pool.glyphq.org` (the
+  Worker's `API_ORIGIN`).
+- PostgreSQL and Redis stay private on the VPS. The scorer and payout signer are
+  future private-Tunnel services; neither is deployed yet.
+
+**Caddy in this repository is for local Docker Compose only.** It is not part
+of production and is not deployed to the VPS.
 
 Work on `dev`; deploy only from `main`, after the change is verified locally and
 on `dev`.
@@ -25,12 +34,15 @@ glyph-pool/
   `SCORER_CONTEXT`, and `WEB_CONTEXT` pointing at them.
 - Bun 1.4+ on the workstation that runs database migrations.
 - Outbound HTTPS from the host for image pulls, the provider API, the Glyph
-  API, and (direct mode) ACME.
+  API, and (local direct-TLS only) ACME. The VPS production API needs outbound
+  HTTPS for the provider API and for `cloudflared`.
 
 No Qubic node is deployed or contacted anywhere. Mining lifecycle traffic goes
-only to `PROVIDER_BASE_URL`. In production, the web and pool Workers call the
-provider directly; the origin VPS hosts the native scorer and the isolated payout
-signer behind a private Cloudflare Tunnel. Compose is the local parity stack.
+only to `PROVIDER_BASE_URL`. In production, the Worker calls the VPS pool API
+through the API Tunnel and the pool calls the provider directly; the origin VPS
+hosts the Bun/Hono pool, PostgreSQL, Redis, and (later) the native scorer and
+isolated payout signer behind private Cloudflare Tunnel hostnames. Compose is
+the local parity stack.
 
 ## 2. Environment
 
@@ -56,11 +68,14 @@ Key variables:
 
 | Variable | Purpose |
 | --- | --- |
-| `BIND_ADDR` | Caddy's public bind interface; `127.0.0.1` locally |
-| `HTTP_PORT` / `HTTPS_PORT` | Host ports mapped to Caddy 80/443 |
+| `BIND_ADDR` | Local Caddy's bind interface; `127.0.0.1` locally. Unused on the VPS |
+| `HTTP_PORT` / `HTTPS_PORT` | Local Caddy host ports. Unused on the VPS |
 | `*_HOST_PORT` | Loopback ports for direct service access |
-| `PUBLIC_WEB_URL` / `PUBLIC_API_BASE_URL` | Canonical browser/API origins |
-| `POOL_SITE_ADDRESS` / `API_SITE_ADDRESS` | Caddy site addresses (`http://` behind Tunnel) |
+| `PUBLIC_WEB_URL` | Browser-facing Worker origin, `https://pool.glyphq.org`; also the pool's `BETTER_AUTH_URL`/`WEB_ORIGIN` |
+| `API_ORIGIN` | Server-only pool API origin for the web `/api/*` proxy, `https://api.pool.glyphq.org` |
+| `COOKIE_DOMAIN` | Preferred empty (host-only); production accepts only `.pool.glyphq.org` if deliberately sharing |
+| `ADMIN_USER_IDS` | Immutable better-auth user IDs granted admin at startup; never usernames |
+| `POOL_SITE_ADDRESS` / `API_SITE_ADDRESS` | Local Caddy sites only; unused on the VPS |
 | `DATABASE_URL` | Derived in compose from `POSTGRES_*` |
 | `REDIS_URL` | `redis://redis:6379/0` inside compose |
 | `PROVIDER_*` | Provider lifecycle API; no node access |
@@ -74,12 +89,16 @@ Key variables:
 
 | Layer | Runtime | Deploy trigger |
 | --- | --- | --- |
-| Web | Cloudflare Worker (`web`) | merge to `main` |
-| Pool API / WS | Cloudflare Worker + Durable Objects (`pool`) | merge to `main` |
-| Scorer | Origin VPS, private Tunnel | merge to `main` |
-| Payout signer | Origin VPS, isolated process | manual approval on `main` |
-| PostgreSQL | Managed Postgres or VPS Postgres via Hyperdrive | migrations on `main` |
+| Web | Cloudflare Worker (`web`), custom domain `pool.glyphq.org` | merge to `main` |
+| Pool API / WS | Bun/Hono on the origin VPS, `127.0.0.1:4000`, API Tunnel hostname | merge to `main` |
+| Scorer | Origin VPS, private Tunnel hostname (not deployed yet) | merge to `main` |
+| Payout signer | Origin VPS, isolated process (not deployed yet) | manual approval on `main` |
+| PostgreSQL / Redis | VPS private network; loopback debug only | migrations on `main` |
 | Artifacts | R2 | deploy/release workflow |
+
+There is no Caddy and no public VPS HTTP port in production. The pool API is
+reachable only through `cloudflared`; the web is a Worker. Hyperdrive and
+Durable Objects are not part of this topology.
 
 Origin host: `root@104.105.20.204` (replace with a non-root deploy user after
 bootstrap). Use an SSH key for automation. The root password is bootstrap-only
@@ -105,8 +124,8 @@ After the key works, disable password SSH and create a non-root deploy user. The
 production deploy workflow must use the key from GitHub Environment secrets, not
 the password.
 
-Cloudflare deployment details are in [CLOUDFLARE.md](CLOUDFLARE.md): Workers,
-Durable Objects, Hyperdrive, R2, Turnstile, and the private scorer tunnel.
+Cloudflare deployment details are in [CLOUDFLARE.md](CLOUDFLARE.md): the web
+Worker, the origin API Tunnel, R2, Turnstile, Access, and WAF/cache policy.
 
 ## 3. Local bootstrap
 
@@ -136,13 +155,12 @@ Local URLs:
 | Postgres | `127.0.0.1:5432` |
 | Redis | `127.0.0.1:6379` |
 
-`api.localhost` resolves to loopback on modern browsers and `curl`. If the web
-app must call the local API in the browser, set both
+`api.localhost` resolves to loopback on modern browsers and `curl`. Browser
+auth is same-origin through the web `/api/*` proxy, so set
 `PUBLIC_WEB_URL=http://localhost:8080` and
-`PUBLIC_API_BASE_URL=http://api.localhost:8080` in `.env`, then rebuild the web
-image (`docker compose --env-file .env build web`) and restart pool/web.
-`PUBLIC_API_BASE_URL` is compiled into the bundle; `PUBLIC_WEB_URL` becomes the
-web `ORIGIN` and the pool's trusted web origin.
+`API_ORIGIN=http://api.localhost:8080` in `.env`, then restart pool/web.
+`API_ORIGIN` is a server runtime value; `PUBLIC_WEB_URL` becomes the web
+`ORIGIN`, the pool's trusted web origin, and the pool's `BETTER_AUTH_URL`.
 
 Direct service ports (web, pool, scorer, Postgres, Redis, Prometheus,
 Grafana) are hard-coded to loopback; they exist for debugging and host
@@ -175,7 +193,7 @@ use separate `PG*` variables for psql tooling.
 
 ```bash
 docker compose --env-file .env ps
-curl -fsS http://127.0.0.1:4000/healthz
+curl -fsS http://127.0.0.1:4000/readyz
 curl -fsS http://127.0.0.1:4100/healthz
 curl -fsS http://127.0.0.1:3000/ -o /dev/null -w '%{http_code}\n'
 curl -fsS http://localhost:8080/ -o /dev/null -w '%{http_code}\n'
@@ -187,29 +205,41 @@ Compose healthchecks gate startup: the pool waits for healthy Postgres, Redis,
 and scorer. `make logs` follows all services. Container logs are rotated by the
 `json-file` driver (10 MB × 3) so a noisy service cannot fill the disk.
 
-## 6. Tunnel versus direct
+`/healthz` is **liveness only** for the scorer and the pool. The pool's
+`/readyz` checks Postgres, that the committed migration journal is applied
+exactly, and Redis when configured. Compose and Docker healthchecks for the pool
+probe `/readyz`; a 503 means the API must not receive new traffic. The process
+also fails closed at startup when Postgres is unreachable.
 
-| | Cloudflare Tunnel (recommended) | Direct |
+## 6. Ingress: production Tunnel versus local Caddy
+
+Production uses the origin-only Cloudflare Tunnel described in
+[CLOUDFLARE.md](CLOUDFLARE.md): `api.pool.glyphq.org` → `127.0.0.1:4000`. The
+web is the Worker at `pool.glyphq.org`. There is no Caddy and no public port on
+the VPS, and no direct-ACME path in production.
+
+Local Docker Compose still starts Caddy for developer parity. This is the only
+Caddy deployment:
+
+| | Local Caddy (dev only) | Compose `tunnel` profile (dev only) |
 | --- | --- | --- |
-| Public ports | none | 80/tcp, 443/tcp, 443/udp |
-| TLS | at Cloudflare edge | Caddy ACME |
-| Caddy site address | `http://...` | `https://...` |
-| `BIND_ADDR` | `127.0.0.1` | `0.0.0.0` |
-| `HTTP_PORT` / `HTTPS_PORT` | `8080` / `8443` | `80` / `443` |
-| Start command | `... --profile tunnel up -d` | `... up -d` |
+| Public ports | `BIND_ADDR:HTTP_PORT` (default loopback `8080`) | none |
+| TLS | none locally (`http://`) | at Cloudflare edge |
+| Site address | `http://pool.glyphq.org`, `http://api.pool.glyphq.org` | Tunnel fronts Caddy |
+| Start command | `make up` | `... --profile tunnel up -d` |
 
-Tunnel mode: follow `docs/CLOUDFLARE.md`, set `CLOUDFLARE_TUNNEL_TOKEN`, and
-keep Caddy off the public interface. Direct mode: open 80/443 in the host
-firewall, point A/AAAA records at the host, and set the site addresses to
-`https://`. Issue the first certificate with the records DNS-only (or via
-DNS-01/Cloudflare Origin CA), then enable the proxy with Full (strict). Keep
-records proxied afterwards for WAF and rate limits. Data-plane ports stay on
-loopback even with `BIND_ADDR=0.0.0.0`; still verify the host firewall does not
-forward 3000/4000/4100/5432/6379.
+Neither row is a production deployment. Set `CLOUDFLARE_TUNNEL_TOKEN` only for
+the local compose tunnel profile, and never reuse it for the VPS API Tunnel.
+On the VPS, follow `docs/VPS.md`: run the pool container from the pinned digest,
+run `cloudflared` as a host service, and do not start Caddy or `web`.
+
+Data-plane ports stay on loopback in every mode; verify the host firewall does
+not forward 3000/4000/4100/5432/6379.
 
 ## 7. Staging and production
 
-Use a separate host (or at least a separate compose project) per environment:
+Use a separate host (or at least a separate compose project) per staging
+environment:
 
 ```bash
 docker compose -p glyph-pool-staging --env-file .env.staging up -d --build
@@ -217,26 +247,36 @@ docker compose -p glyph-pool-staging --env-file .env.staging up -d --build
 
 Each project gets its own networks and volumes. Never share the Postgres volume
 between environments, and use distinct provider tenants and R2 buckets where
-possible.
+possible. Staging compose is not the production topology.
 
 Production checklist:
 
-- `BIND_ADDR=127.0.0.1` with Tunnel, or strict host firewall in direct mode.
+- Web Worker custom domain `pool.glyphq.org`; `API_ORIGIN` points at the API
+  Tunnel hostname. No Caddy on the VPS and no public VPS HTTP port.
+- Pool API deployed from `main` by pinned image digest, migrations applied once,
+  and the rollback release file retained (`docs/VPS.md`).
 - Real provider base URL/token/tenant; no placeholder values.
-- `COOKIE_DOMAIN=.glyphq.org` so web and API share session cookies; `Secure`
-  cookies require HTTPS, which both ingress modes provide.
-- Turnstile site/secret keys configured.
+- Browser auth is same-origin through the web `/api/*` proxy. Keep
+  `COOKIE_DOMAIN` empty so the session cookie is host-only. If an operator
+  deliberately shares it with the API host, only `.pool.glyphq.org` is accepted;
+  never `.glyphq.org`. `Secure` cookies require HTTPS, which the Worker and
+  Tunnel provide.
+- Turnstile site key and secret configured from the same widget and rotated
+  together. Production rejects a partial pair unless `TURNSTILE_OPT_OUT=true`.
 - R2 buckets created and scoped tokens installed.
-- `PAYOUT_SIGNER_URL` points at the isolated signer; no key material in `.env`.
+- `PAYOUT_SIGNER_URL` points at the isolated signer when it is deployed; no key
+  material in `.env`.
 - Backups running (`docs/BACKUP.md`) and a restore drill completed.
 - Observability profile enabled and scraped (`docs/OBSERVABILITY.md`).
 - Host time sync (chrony/systemd-timesyncd) — auth and provider signatures
   depend on it.
 
-## 8. Scaling
+## 8. Scaling (local compose)
 
 Postgres and Redis are single-writer in this compose model. Pool and scorer are
-stateless processes and can be replicated behind Caddy.
+stateless processes and can be replicated behind local Caddy. This section
+describes the local/staging Docker model only; the production VPS API currently
+runs a single pool container whose Docker healthcheck probes `/readyz`.
 
 Published ports prevent replicas from sharing a host port. Remove them in an
 override before scaling:
@@ -273,8 +313,8 @@ Starting points for a single-host deployment; measure before committing.
 
 | Component | vCPU | RAM | Notes |
 | --- | --- | --- | --- |
-| Caddy + cloudflared | 1–2 | 1–2 GB | Network-bound |
-| web | 1–2 | 1–2 GB | SSR plus static |
+| Caddy + cloudflared (local compose only) | 1–2 | 1–2 GB | Dev parity; not on the VPS |
+| web | — | — | Cloudflare Worker; no VPS allocation |
 | pool | 2–4 | 4–8 GB | Provider/SSE/WebSocket connections; per replica |
 | scorer | 2–4 | 2–4 GB | CPU-bound; benchmark with real ANN sizes |
 | Postgres | 2–4 | 8–16 GB | Fast SSD; size disk for ledger growth + backups |
@@ -286,16 +326,40 @@ Scorer memory scales with the largest ANN/task, not with share volume.
 
 ## 10. Upgrade and rollback
 
+### VPS pool API (production)
+
+Production images are built and published by CI, then **pinned by digest per
+release**. Never deploy a floating tag. Keep the current `POOL_IMAGE` and
+`POOL_MIGRATOR_IMAGE` digests in `.env.release` and a dated copy per release so
+the previous version is always available to roll back to. The full procedure is
+in [`VPS.md`](VPS.md#upgrade-and-rollback); the summary is:
+
+1. Take an encrypted Postgres backup and copy it off-host; record the current
+   release file and digests.
+2. Review migrations. Migrations are forward-only; use expand/contract so the
+   previous API image remains compatible during the upgrade.
+3. Write the new release file with pinned digests, pull both images, and verify
+   the digests match.
+4. Run the new `migrator` once (`run --rm migrator`) and require exit status 0.
+5. Recreate the API: `up -d --no-build pool`.
+6. Gate on `/readyz` (Postgres, migration journal, Redis), Postgres `pg_isready`, Redis `PONG`,
+   `/v1/public/status`, a canary sign-in, and the Tunnel path
+   `https://pool.glyphq.org/api/auth/get-session`.
+7. Roll back by stopping the pool and starting the previous release file's
+   digest. If the failed release made a schema change the previous image cannot
+   handle, restore the pre-upgrade backup first; do not run old code against an
+   incompatible schema.
+
+### Local Docker Compose (dev only)
+
 1. Back up the database (`make backup`) and copy the dump off-host.
 2. Pull the new sibling checkouts, review migrations, run `db:migrate`.
 3. `docker compose --env-file .env up -d --build`.
 4. Watch `make ps`, health endpoints, and logs until stable.
 5. Keep the previous checkout/image available for rollback.
 
-Migrations must be backward-compatible with the previous pool version during a
-rolling upgrade; destructive migrations need a two-step deploy. The scaffold
-builds images locally; for multi-host production, tag and push them to a
-registry and pin digests per release instead of rebuilding on the host.
+This build-on-host loop is for local/staging only. Production never rebuilds on
+the VPS.
 
 ## 11. Shutdown
 
