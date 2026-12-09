@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+backups/*
+!backups/.gitkeep
+cloudflare/tunnel.yml
+cloudflare/*.json
+*.dump
+*.dump.age
+age-key*
+*.key
+.DS_Store
+node_modules/

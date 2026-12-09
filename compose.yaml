@@ -1,0 +1,317 @@
+name: glyph-pool
+
+# Sibling checkout layout:
+#   <org>/infra (this directory), pool/, scorer/, web/
+# Override *_CONTEXT when the repositories live somewhere else.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-glyph}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-glyph_pool}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      # Debug/backup access only. These ports are always loopback; only Caddy
+      # uses BIND_ADDR, so a public edge never exposes data services.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    stop_grace_period: 1m
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  scorer:
+    build:
+      context: ${SCORER_CONTEXT:-../scorer}
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      GLYPH_SCORER_LISTEN: 0.0.0.0:4100
+      GLYPH_SCORER_LOG_LEVEL: ${LOG_LEVEL:-info}
+    expose:
+      - "4100"
+    ports:
+      - "127.0.0.1:${SCORER_HOST_PORT:-4100}:4100"
+    networks:
+      - backend
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "curl",
+          "--fail",
+          "--silent",
+          "--show-error",
+          "--max-time",
+          "2",
+          "http://127.0.0.1:4100/healthz",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+
+  pool:
+    build:
+      context: ${POOL_CONTEXT:-../pool}
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      scorer:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "4000"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-glyph}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-glyph_pool}
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
+      BETTER_AUTH_URL: ${PUBLIC_API_BASE_URL:-https://api.pool.glyphq.org}
+      WEB_ORIGIN: ${PUBLIC_WEB_URL:-https://pool.glyphq.org}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-604800}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      PROVIDER_BASE_URL: ${PROVIDER_BASE_URL:-https://provider.example}
+      PROVIDER_API_TOKEN: ${PROVIDER_TOKEN:-}
+      PROVIDER_TENANT_ID: ${PROVIDER_TENANT_ID:-}
+      PROVIDER_REQUEST_TIMEOUT_MS: ${PROVIDER_REQUEST_TIMEOUT_MS:-10000}
+      PROVIDER_ASSIGNMENT_POLL_MS: ${PROVIDER_ASSIGNMENT_POLL_MS:-30000}
+      PROVIDER_SSE_RETRY_MS: ${PROVIDER_SSE_RETRY_MS:-2000}
+      GLYPH_API_URL: ${GLYPH_API_URL:-https://api.glyphq.org}
+      GLYPH_CACHE_TTL_SECONDS: ${GLYPH_CACHE_TTL_SECONDS:-10}
+      SCORER_URL: ${SCORER_URL:-http://scorer:4100}
+      SCORER_TIMEOUT_MS: ${SCORER_TIMEOUT_MS:-5000}
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_BUCKET_TASKS: ${R2_BUCKET_TASKS:-glyph-pool-task-artifacts}
+      R2_BUCKET_ARTIFACTS: ${R2_BUCKET_ARTIFACTS:-glyph-pool-task-artifacts}
+      PAYOUT_SIGNER_URL: ${PAYOUT_SIGNER_URL:-}
+      PAYOUT_SIGNER_TOKEN: ${PAYOUT_SIGNER_TOKEN:-}
+      PAYOUT_SIGNER_KMS_KEY_ID: ${PAYOUT_SIGNER_KMS_KEY_ID:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-glyph-pool}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
+    expose:
+      - "4000"
+    ports:
+      - "127.0.0.1:${POOL_HOST_PORT:-4000}:4000"
+    networks:
+      - backend
+      - edge
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:4000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+    stop_grace_period: 30s
+
+  web:
+    build:
+      context: ${WEB_CONTEXT:-../web}
+      args:
+        PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-https://api.pool.glyphq.org}
+        PUBLIC_TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      pool:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      ORIGIN: ${PUBLIC_WEB_URL:-https://pool.glyphq.org}
+    expose:
+      - "3000"
+    ports:
+      - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"
+    networks:
+      - backend
+      - edge
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3000/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      web:
+        condition: service_started
+      pool:
+        condition: service_started
+    environment:
+      # HTTP addresses are used for local development and for Cloudflare
+      # Tunnel origins (TLS terminates at the edge). Direct deployments set
+      # https://... and publish 80/443.
+      POOL_SITE_ADDRESS: ${POOL_SITE_ADDRESS:-http://pool.glyphq.org}
+      API_SITE_ADDRESS: ${API_SITE_ADDRESS:-http://api.pool.glyphq.org}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${HTTP_PORT:-8080}:80"
+      - "${BIND_ADDR:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
+      - "${BIND_ADDR:-127.0.0.1}:${HTTPS_PORT:-8443}:443/udp"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - backend
+      - edge
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:80/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      caddy:
+        condition: service_healthy
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --metrics
+      - 0.0.0.0:20241
+      - run
+    environment:
+      # Token for a remotely-managed tunnel. For a locally-managed tunnel,
+      # mount cloudflare/tunnel.yml.example and its credentials instead.
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    expose:
+      - "20241"
+    networks:
+      - edge
+    # The upstream image is distroless: no shell and no HTTP client, so a
+    # compose healthcheck cannot run. Probe http://cloudflared:20241/ready from
+    # another container on the edge network instead.
+
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:latest}
+    profiles: ["observability"]
+    restart: unless-stopped
+    logging: *default-logging
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:9090/-/healthy || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
+
+  grafana:
+    image: ${GRAFANA_IMAGE:-grafana/grafana:latest}
+    profiles: ["observability"]
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      prometheus:
+        condition: service_started
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3001}
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3001}:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+
+networks:
+  # Public edge: Caddy, Cloudflare Tunnel, and services that need outbound
+  # access (provider API, Glyph API, ACME).
+  edge:
+    driver: bridge
+  # Private data plane: no default route. Postgres, Redis, and the scorer are
+  # reachable only from services attached here.
+  backend:
+    driver: bridge
+    internal: true
+
+volumes:
+  postgres-data:
+  redis-data:
+  caddy-data:
+  caddy-config:
+  prometheus-data:
+  grafana-data:

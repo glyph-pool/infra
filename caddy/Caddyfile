@@ -1,0 +1,79 @@
+{
+	admin off
+	# Caddy terminates TLS only in direct deployments. Behind Cloudflare
+	# Tunnel the origin is plain HTTP and the edge terminates TLS, so the
+	# site addresses below default to http://.
+	#
+	# Set POOL_SITE_ADDRESS / API_SITE_ADDRESS to https://... when Caddy owns
+	# 80/443 directly. Automatic HTTPS then obtains and renews certificates.
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		-Server
+	}
+}
+
+(compression) {
+	encode zstd gzip
+}
+
+# Public web application.
+{$POOL_SITE_ADDRESS:http://pool.glyphq.org} {
+	import compression
+	import security_headers
+	request_body {
+		max_size 2MB
+	}
+	log {
+		output stdout
+		format json
+	}
+	reverse_proxy web:3000
+}
+
+# Public API and miner WebSocket endpoint.
+{$API_SITE_ADDRESS:http://api.pool.glyphq.org} {
+	import compression
+	import security_headers
+	request_body {
+		max_size 4MB
+	}
+	log {
+		output stdout
+		format json
+	}
+	reverse_proxy pool:4000 {
+		# Public clients are always HTTPS (edge TLS or Caddy TLS). Tell the pool
+		# so secure-cookie and absolute-URL decisions do not depend on whether
+		# this origin hop is plain HTTP behind Cloudflare Tunnel.
+		header_up X-Forwarded-Proto https
+		# Caddy upgrades WebSocket connections natively; no extra matcher is
+		# required. Streaming responses (task push, SSE) are flushed at once.
+		flush_interval -1
+	}
+}
+
+# Local development without DNS changes.
+http://localhost {
+	import compression
+	reverse_proxy web:3000
+}
+
+http://api.localhost {
+	import compression
+	reverse_proxy pool:4000 {
+		flush_interval -1
+	}
+}
+
+# Container health probe; never routed from a public hostname.
+http://127.0.0.1 {
+	respond / "ok" 200
+}

@@ -1,0 +1,154 @@
+# Glyph Pool infrastructure
+
+Docker-first deployment scaffold for [Glyph Pool](https://pool.glyphq.org), a
+community mining pool for Qubic L1. This repository owns orchestration only:
+compose topology, Caddy ingress, Cloudflare Tunnel/R2 guidance, observability,
+backup and operations documentation. Application code lives in the sibling
+repositories.
+
+**Status**: scaffold. Manifests, configuration, and documentation; no
+application logic, no running services beyond the standard images, no
+fabricated dashboards or alert thresholds.
+
+## Layout
+
+```
+infra/
+├── compose.yaml                  # postgres, redis, scorer, pool, web, caddy, profiles
+├── .env.example                  # every variable, placeholders only
+├── Makefile                      # up/down/logs/ps/config/backup
+├── caddy/Caddyfile               # public web + api sites, headers, WS/SSE
+├── cloudflare/
+│   ├── tunnel.yml.example        # locally-managed tunnel ingress
+│   └── README.md                 # DNS, WAF, cache, Turnstile, R2 checklist
+├── prometheus/prometheus.yml     # pool + scorer scrape jobs
+├── grafana/
+│   ├── provisioning/             # datasource + dashboard provider
+│   └── dashboards/               # committed dashboard JSON
+├── docs/
+│   ├── DEPLOY.md
+│   ├── CLOUDFLARE.md
+│   ├── BACKUP.md
+│   ├── OBSERVABILITY.md
+│   ├── OPERATIONS.md
+│   └── SECURITY.md
+└── .github/workflows/ci.yml      # compose, YAML, Caddyfile validation
+```
+
+Sibling checkout expected by default:
+
+```
+glyph-pool/
+├── infra/     # this repository
+├── pool/      # API/WS service, port 4000
+├── scorer/    # native scoring service, port 4100
+├── web/       # SvelteKit web, port 3000
+├── miner/
+└── protocol/
+```
+
+Override `POOL_CONTEXT`, `SCORER_CONTEXT`, and `WEB_CONTEXT` when the other
+repositories are elsewhere.
+
+## Quick start
+
+```bash
+cp .env.example .env
+$EDITOR .env                       # set POSTGRES_PASSWORD, BETTER_AUTH_SECRET, PROVIDER_TOKEN
+make config
+make up
+```
+
+Local surfaces (all loopback):
+
+| Surface | URL |
+| --- | --- |
+| Web via Caddy | <http://localhost:8080> |
+| API via Caddy | <http://api.localhost:8080/healthz> |
+| Web direct | <http://127.0.0.1:3000> |
+| Pool direct | <http://127.0.0.1:4000/healthz> |
+| Scorer direct | <http://127.0.0.1:4100/healthz> |
+| Prometheus (profile) | <http://127.0.0.1:9090> |
+| Grafana (profile) | <http://127.0.0.1:3001> |
+
+The pool's schema is migrated from the `pool` checkout before first start:
+
+```bash
+cd ../pool
+bun install --frozen-lockfile
+DATABASE_URL='postgres://glyph:<password>@127.0.0.1:5432/glyph_pool' bun run db:migrate
+```
+
+Details and production guidance: [`docs/DEPLOY.md`](docs/DEPLOY.md).
+
+## Commands
+
+| Command | Action |
+| --- | --- |
+| `make up` | Build and start the stack in the background |
+| `make down` | Stop containers; named volumes are kept |
+| `make logs` | Follow logs for all running services |
+| `make ps` | Show service and health status |
+| `make config` | Render and validate the compose model |
+| `make backup` | Write a custom-format Postgres dump to `backups/` |
+
+Optional profiles:
+
+```bash
+docker compose --env-file .env --profile tunnel up -d
+docker compose --env-file .env --profile observability up -d
+docker compose --env-file .env --profile tunnel --profile observability up -d
+```
+
+## Ports and environment
+
+| Service | Internal | Published (loopback by default) |
+| --- | --- | --- |
+| Caddy | 80, 443 | `BIND_ADDR:HTTP_PORT` / `BIND_ADDR:HTTPS_PORT` |
+| web | 3000 | `127.0.0.1:3000` |
+| pool | 4000 | `127.0.0.1:4000` |
+| scorer | 4100 | `127.0.0.1:4100` |
+| postgres | 5432 | `127.0.0.1:5432` |
+| redis | 6379 | `127.0.0.1:6379` |
+| prometheus | 9090 | `127.0.0.1:9090` (profile) |
+| grafana | 3000 | `127.0.0.1:3001` (profile) |
+
+Only Caddy follows `BIND_ADDR`; every other published port is hard-coded to
+loopback, so `BIND_ADDR=0.0.0.0` exposes the edge and nothing else. Direct
+production deployments expose only Caddy's 80/443. Cloudflare Tunnel
+deployments keep `BIND_ADDR=127.0.0.1` and run `cloudflared` outbound-only.
+
+Environment is supplied through `.env` and read by compose interpolation.
+`PROVIDER_TOKEN` is the deployment-facing name; it is passed to the pool as
+`PROVIDER_API_TOKEN`. `DATABASE_URL` is derived from `POSTGRES_*` inside
+compose. Never commit `.env` or real credentials.
+
+## Domains
+
+| Host | Service |
+| --- | --- |
+| `https://pool.glyphq.org` | web (Caddy → `web:3000`) |
+| `https://api.pool.glyphq.org` | API + miner WebSocket (Caddy → `pool:4000`) |
+
+READMEs and docs never reveal backend vendor endpoints; the mining provider is
+configured only through `PROVIDER_BASE_URL`. There is no direct Qubic node
+access anywhere in this stack.
+
+## Documentation
+
+- [`docs/DEPLOY.md`](docs/DEPLOY.md) — bootstrap, migrations, ingress modes,
+  scaling, resources, upgrades.
+- [`docs/CLOUDFLARE.md`](docs/CLOUDFLARE.md) — DNS, Tunnel, WAF, Turnstile,
+  cache, R2, Access.
+- [`docs/BACKUP.md`](docs/BACKUP.md) — encrypted dumps to R2, restore drills,
+  retention, ledger integrity.
+- [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md) — metrics, traces, logs,
+  dashboards, SLOs.
+- [`docs/OPERATIONS.md`](docs/OPERATIONS.md) — provider, SSE, scorer, signer,
+  database, and certificate/Tunnel runbooks.
+- [`docs/SECURITY.md`](docs/SECURITY.md) — secrets, exposure, signer isolation,
+  Access, incident response.
+
+## License
+
+Apache-2.0. See [`LICENSE`](LICENSE).
