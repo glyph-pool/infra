@@ -1,14 +1,24 @@
-# API-only VPS overlay.
+# API-host overlay for the VPS.
 #
-# The scorer is not deployed yet, so the pool must not wait for it. Start the
-# data plane, run `migrator` once, and start the pool; do not start web, Caddy,
-# or the scorer on this host. cloudflared runs as a host service and forwards
-# the public API hostname to 127.0.0.1:4000.
+# The pool API, PostgreSQL and Redis are the only long-running services this
+# host needs. The developer edge (Caddy), the web container and the scorer are
+# put behind profiles so a plain `up -d` cannot build or start them by accident:
+#
+#   docker compose -f compose.yaml -f compose.vps.yaml --env-file .env up -d
+#
+# The pool must not wait for a scorer that is not part of this model. Start the
+# data plane, run `migrator` once, and start the pool; cloudflared runs as a
+# host service and forwards the public API hostname to 127.0.0.1:4000.
+#
+# A private scorer can be started explicitly with `--profile scorer` when its
+# image is built locally from a recorded source commit (see docs/VPS.md). It is
+# not part of the digest-pinned release: no scorer container image is published
+# yet, so it is deliberately excluded from compose.release.yaml.
 services:
   pool:
     depends_on:
       # Inherit postgres/redis health gates from compose.yaml; drop only the
-      # scorer dependency because no scorer runs on this host.
+      # scorer dependency because the default model starts no scorer.
       scorer: !reset null
     environment:
       # Never inherit a local development mode: production validates HTTPS
@@ -20,9 +30,9 @@ services:
       # Production fails closed on an empty or partial Turnstile pair unless
       # the operator sets an explicit, documented opt-out.
       TURNSTILE_OPT_OUT: ${TURNSTILE_OPT_OUT:-false}
-      # No scorer runs on this host. Leave empty so the runtime reports an
-      # explicit degraded state instead of waiting for a missing service; set
-      # SCORER_URL once the private scorer is deployed.
+      # Empty means "no scorer in this model": the runtime reports an explicit
+      # degraded state instead of waiting for a missing service. Set
+      # SCORER_URL in .env when starting the `scorer` profile.
       SCORER_URL: ${SCORER_URL:-}
 
   migrator:
@@ -37,3 +47,15 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-glyph}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-glyph_pool}
     networks:
       - backend
+
+  # Developer-only on this host. Kept in the model (not deleted) so `config`
+  # and rollback overlays can still reference them, but disabled by default.
+  # `web` and `caddy` share one profile because Caddy depends on web.
+  web:
+    profiles: ["dev"]
+  caddy:
+    profiles: ["dev"]
+  scorer:
+    profiles: ["scorer"]
+  # The developer tunnel fronts Caddy, which this model never starts.
+  cloudflared: !reset null

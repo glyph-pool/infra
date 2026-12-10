@@ -8,9 +8,10 @@ staging**. Production is split:
 - The Hono pool API runs on the origin VPS at `127.0.0.1:4000`, exposed only
   through a Cloudflare Tunnel hostname `https://api.pool.glyphq.org` (the
   Worker's `API_ORIGIN`).
-- PostgreSQL and Redis stay private on the VPS. The local/staging Compose stack also runs the C++
-  scorer; the VPS overlay does not start it until an operator deploys the scorer as a private
-  service. The payout signer is not implemented.
+- PostgreSQL and Redis stay private on the VPS. The local/staging Compose
+  stack also runs the C++ scorer; on the VPS the scorer is an optional private
+  profile, started from a recorded source build until a digest-pinned image
+  exists. The payout signer is not implemented.
 
 **Caddy in this repository is for local Docker Compose only.** It is not part
 of production and is not deployed to the VPS.
@@ -24,7 +25,7 @@ glyph-pool/
 ├── pool/      # API, WebSocket, auth, ledger, provider client
 ├── scorer/    # C++20 scoring engine (HTTP service)
 ├── web/       # Next.js frontend (OpenNext Worker in production)
-├── miner/     # TUI miner
+├── miner/     # TUI miner (Linux x86_64 and Windows x64 releases only)
 └── protocol/  # canonical protocol spec, schemas, fixtures
 ```
 
@@ -87,9 +88,10 @@ Key variables:
 | `DATABASE_URL` | Derived in compose from `POSTGRES_*` |
 | `REDIS_URL` | `redis://redis:6379/0` inside compose |
 | `PROVIDER_*` | `PROVIDER_BASE_URL`/`PROVIDER_API_TOKEN` are live; tenant/timeout/poll knobs are reserved. No node access |
-| `GLYPH_API_URL` | Reserved; the current pool config does not read it |
-| `SCORER_URL` | Empty by default; base compose uses `http://scorer:4100`, the VPS overlay leaves it unset |
-| `R2_*` | Reserved; task artifacts are stored in Postgres today |
+| `SCORER_URL` | Empty by default; base compose uses `http://scorer:4100`, the VPS overlay leaves it unset unless the `scorer` profile is started |
+| `R2_*` | Reserved; task artifacts are stored in Postgres today and releases are published from GitHub Releases |
+| `GLYPH_API_URL` | Read-only public Glyph API origin; empty disables network data |
+| `GLYPH_CACHE_TTL_SECONDS` | Reserved; the Glyph client uses fixed per-endpoint TTLs |
 | `METRICS_TOKEN` | Bearer token for the pool `/metrics` endpoint |
 | `OTEL_*` | Reserved; no OTel SDK is wired |
 
@@ -99,33 +101,60 @@ Key variables:
 | --- | --- | --- |
 | Web | Cloudflare Worker (`web`), custom domain `pool.glyphq.org` | merge to `main` |
 | Pool API / WS | Bun/Hono on the origin VPS, `127.0.0.1:4000`, API Tunnel hostname | merge to `main` |
-| Scorer | Origin VPS, private interface/network when deployed (not in the VPS overlay, not tunneled) | merge to `main` |
+| Scorer | Origin VPS, private `backend` network; runs as a host-built container on the live host today, deliberately outside the digest-pinned overlay | manual, see `docs/VPS.md` |
 | Payout signer | not implemented | — |
 | PostgreSQL / Redis | VPS private network; loopback debug only | migrations on `main` |
 | Artifacts | PostgreSQL content-addressed store now; R2 is a target | deploy/release workflow |
+
+### Miner clients
+
+The miner is operator software, not a deployed service: it never runs in this
+compose stack, on the VPS, or behind Caddy. Releases ship **Linux x86_64 and
+Windows x64 only** (`install.sh` / `install.ps1`); there is no macOS or ARM
+build. The TUI is 80×24 minimum and needs `wss://` plus HTTPS egress.
+
+- API origin: `https://api.pool.glyphq.org`.
+- GPP/1 WebSocket: `wss://api.pool.glyphq.org/gpp/v1` (the miner appends the
+  path to the configured origin).
+- Task artifacts: `PUBLIC_API_BASE_URL` → `GET /v1/tasks/:sha256`; production
+  must be an HTTPS origin distinct from the provider host.
+- The miner downloads the matching `libglyph_scorer` ABI 2 library with each
+  release. The pool's containers and the miner's local library are independent;
+  do not copy one into the other.
+- The API hostname is intentionally reachable by miners, so do not put
+  Cloudflare Access in front of it. WAF/rate limits must allow WebSocket
+  upgrades and long-lived connections.
+- No inbound port, node, or provider credential is needed on a miner host. The
+  rig ID is created in the dashboard and stored locally by the miner.
+
+The production VPS itself is Linux x86_64. The pool image is published for
+`linux/amd64`, and the scorer's published builds and CI target x64; do not plan
+an ARM VPS for this stack.
 
 There is no Caddy and no public VPS HTTP port in production. The pool API is
 reachable only through `cloudflared`; the web is a Worker. Hyperdrive and
 Durable Objects are not part of this topology.
 
-Origin host: `root@104.105.20.204` (replace with a non-root deploy user after
-bootstrap). Use an SSH key for automation. The root password is bootstrap-only
-and must never be committed, pasted into CI, or stored in this repository.
+Origin host: use the VPS IPv4 recorded in your local (uncommitted) operator
+config, with `root` only for bootstrap and a non-root deploy user afterwards.
+Use an SSH key for automation. Do not commit the origin address, the root
+password, or SSH material to this repository; the address is a deploy secret
+because it bypasses the Cloudflare edge.
 
 Local deployment credentials belong in `~/.config/glyph-pool/deploy.env`
 (mode `0600`), not in `infra/.env`:
 
 ```dotenv
-DEPLOY_HOST=104.105.20.204
+DEPLOY_HOST=<vps-ipv4>
 DEPLOY_USER=root
 DEPLOY_SSH_KEY_PATH=~/.ssh/glyph-pool-prod
 ```
 
-Bootstrap only:
+Bootstrap only (with `DEPLOY_HOST` sourced from that file):
 
 ```sh
-ssh-copy-id -i ~/.ssh/glyph-pool-prod.pub root@104.105.20.204
-ssh -i ~/.ssh/glyph-pool-prod root@104.105.20.204 'install -d -m 700 /root/.ssh'
+ssh-copy-id -i ~/.ssh/glyph-pool-prod.pub "root@${DEPLOY_HOST}"
+ssh -i ~/.ssh/glyph-pool-prod "root@${DEPLOY_HOST}" 'install -d -m 700 /root/.ssh'
 ```
 
 After the key works, disable password SSH and create a non-root deploy user. The
@@ -138,10 +167,19 @@ Worker, the origin API Tunnel, R2, Turnstile, Access, and WAF/cache policy.
 ## 3. Local bootstrap
 
 ```bash
-make config             # render and validate the compose model
+make config             # render and validate every compose model
+make validate           # config + env/repo checks + promtool + Caddy validation
 make up                 # docker compose up -d --build
 make ps
+make smoke              # loopback pool /readyz, scorer /readyz, web
 ```
+
+`make validate` is the local equivalent of the CI gate: it renders every profile,
+checks that `.env.example` covers the base/overlay compose variables (the
+release digests live in `.env.release`), refuses tracked `.env` files or
+non-empty example secrets, requires digest pins when `.env.release` exists, and
+validates the Prometheus and Caddy configs. It pulls only the validator images
+and never contacts the production host.
 
 On a fresh database the pool needs its schema first; run the migration step below
 before the first request. Re-running `make up` after migrating is safe.
@@ -206,19 +244,37 @@ use separate `PG*` variables for psql tooling.
 
 ```bash
 docker compose --env-file .env ps
+make smoke
 curl -fsS http://127.0.0.1:4000/readyz
 curl -fsS http://127.0.0.1:4100/healthz
+curl -fsS http://127.0.0.1:4100/readyz
 curl -fsS http://127.0.0.1:3000/ -o /dev/null -w '%{http_code}\n'
 curl -fsS http://localhost:8080/ -o /dev/null -w '%{http_code}\n'
 docker compose --env-file .env exec -T postgres sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 docker compose --env-file .env exec -T redis redis-cli ping
 ```
 
-Base compose healthchecks gate startup: the pool waits for healthy Postgres,
-Redis, and scorer, then probes `/readyz`. The VPS overlay removes only the
-scorer dependency because no scorer runs there; the pool starts in an explicit
-degraded mining state. `make logs` follows all services. Container logs are rotated by the
-`json-file` driver (10 MB × 3) so a noisy service cannot fill the disk.
+Compose healthchecks gate startup: the pool waits for healthy Postgres, Redis,
+and scorer, then probes `/readyz`. The VPS overlay drops the scorer dependency
+because its default model starts no scorer; the pool then starts in an explicit
+degraded mining state. Start the optional scorer profile only after its image
+exists (see `docs/VPS.md`). `make logs` follows all services. Container logs are
+rotated by the `json-file` driver (10 MB × 3) so a noisy service cannot fill the
+disk.
+
+Probe semantics:
+
+| Container | Probe | Meaning |
+| --- | --- | --- |
+| pool | `GET /readyz` | Postgres, migration journal, Redis when configured; 503 blocks traffic |
+| scorer | `GET /healthz` | process and HTTP loop only; `/readyz` is what the pool gates jobs on |
+| postgres | `pg_isready` | accepts connections |
+| redis | `PING` | server responds |
+| web | `GET /` via `wget` | Next server answers |
+| caddy | `GET /` on the local `127.0.0.1` site | edge answers (dev only) |
+| prometheus | `GET /-/healthy` | server healthy (overlay) |
+| grafana | `GET /api/health` | server healthy (overlay) |
+| cloudflared | none | distroless image has no shell/HTTP client; verify the Tunnel from the edge and its metrics listener |
 
 `/healthz` is **liveness only** for the scorer and the pool. The pool's
 `/readyz` checks Postgres, that the committed migration journal is applied
@@ -273,7 +329,12 @@ Production checklist:
 - `NODE_ENV=production` (the VPS overlay sets it), HTTPS origins, and a real
   provider base URL; never deploy the localhost example values.
 - Pool API deployed from `main` by pinned image digest, migrations applied once,
-  and the rollback release file retained (`docs/VPS.md`).
+  and the rollback release file retained (`docs/VPS.md`). The live host still
+  builds locally; moving it to the digest-pinned model is an explicit,
+  separately scheduled step, not a side effect of a code merge.
+- Scorer deployed from a recorded source commit, with the previous image kept
+  for rollback. A digest-pinned scorer image is a target, not current state;
+  do not claim the scorer is pinned until an image is published.
 - Real provider base URL/token/tenant; no placeholder values.
 - Browser auth is same-origin through the web `/api/*` proxy. Keep
   `COOKIE_DOMAIN` empty so the session cookie is host-only. If an operator
@@ -300,23 +361,17 @@ stateless processes and can be replicated behind local Caddy. This section
 describes the local/staging Docker model only; the production VPS API currently
 runs a single pool container whose Docker healthcheck probes `/readyz`.
 
-Published ports prevent replicas from sharing a host port. Remove them in an
-override before scaling:
-
-```yaml
-# compose.scale.yaml — only for hosts that do not need direct access
-services:
-  pool:
-    ports: !reset []
-  scorer:
-    ports: !reset []
-```
+Published ports prevent replicas from sharing a host port. The committed
+`compose.scale.yaml` clears them for the stateless services:
 
 ```bash
 docker compose --env-file .env \
   -f compose.yaml -f compose.scale.yaml \
   up -d --scale pool=3 --scale scorer=2
 ```
+
+Do not add that overlay to the VPS model: the production pool must keep
+`127.0.0.1:4000` for the Tunnel.
 
 - Caddy reaches `pool:4000` and `web:3000` by service name on the backend
   network; Docker DNS load-balances new connections.
@@ -353,7 +408,10 @@ Scorer memory scales with the largest ANN/task, not with share volume.
 Production images are built and published by CI, then **pinned by digest per
 release**. Never deploy a floating tag. Keep the current `POOL_IMAGE` and
 `POOL_MIGRATOR_IMAGE` digests in `.env.release` and a dated copy per release so
-the previous version is always available to roll back to. The full procedure is
+the previous version is always available to roll back to. The live host still
+builds locally; the pinning procedure is the target state. The scorer is not
+covered by this pin: rebuild it only from a recorded source commit and keep the
+previous image tagged. The full procedure is
 in [`VPS.md`](VPS.md#upgrade-and-rollback); the summary is:
 
 1. Take an encrypted Postgres backup and copy it off-host; record the current

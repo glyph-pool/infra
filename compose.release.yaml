@@ -7,7 +7,12 @@
 #
 # Keep POOL_IMAGE and POOL_MIGRATOR_IMAGE in .env.release (and a dated copy per
 # release). Never use a floating tag such as latest.
-
+#
+# The scorer is intentionally absent: no scorer container image is published
+# yet, so it cannot be pinned by digest. Do not add a scorer `build` to this
+# model, and do not run the VPS `scorer` profile together with this overlay: it
+# would rebuild application code on a host that must not build. See docs/VPS.md
+# for the current, explicitly unpinned scorer exception.
 services:
   pool:
     image: ${POOL_IMAGE:?set POOL_IMAGE to a digest}

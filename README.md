@@ -10,12 +10,14 @@ owns orchestration: compose topology, local Caddy ingress, Cloudflare
 Tunnel/R2 guidance, observability, backup and operations documentation.
 Application code lives in the sibling repositories.
 
-**Status**: orchestration implemented for the local/staging stack. `compose.yaml` builds and
-runs Postgres, Redis, the scorer, the pool API, the web app, and Caddy; the tunnel profile and the
-observability overlay are opt-in. The VPS overlay starts only the data plane and pool. There is no
-production deployment from this repository and no fabricated dashboards, alert rules, or SLO
-numbers. The pool and scorer expose `/metrics`; the scorer also exposes `/healthz` and `/readyz`.
-The payout signer is not implemented.
+**Status**: orchestration implemented for the local/staging stack and the API-only VPS
+topology. `compose.yaml` builds and runs Postgres, Redis, the scorer, the pool API, the web app,
+and Caddy; the tunnel profile and the observability overlay are opt-in. `compose.vps.yaml` exposes
+only the data plane, the pool, and the one-shot migrator by default. The pool API and scorer are
+live on the VPS (`docs/VPS.md`); this repository contains no deploy automation and no production
+credentials. No fabricated dashboards, alert rules, or SLO numbers ship here. The
+pool and scorer expose `/metrics`; the scorer also exposes `/healthz` and
+`/readyz`. The payout signer is not implemented.
 
 ## Layout
 
@@ -25,8 +27,9 @@ infra/
 ├── compose.vps.yaml              # API-only overlay: data plane, pool, migrator
 ├── compose.release.yaml          # pins pool/migrator images by digest (VPS)
 ├── compose.observability.yaml    # Prometheus + Grafana overlay
+├── compose.scale.yaml            # removes published ports for local replicas
 ├── .env.example                  # every variable, placeholders only
-├── Makefile                      # up/down/logs/config/obs/backup/restore/db
+├── Makefile                      # up/down/logs/config/validate/obs/backup/restore/db
 ├── caddy/Caddyfile               # local compose ingress (dev only), headers, WS/SSE
 ├── cloudflare/
 │   ├── tunnel.yml.example        # locally-managed tunnel ingress
@@ -55,7 +58,7 @@ glyph-pool/
 ├── pool/      # API/WS service, port 4000
 ├── scorer/    # native scoring service, port 4100
 ├── web/       # Next.js web (OpenNext on Cloudflare), port 3000
-├── miner/
+├── miner/     # TUI miner: Linux x86_64 and Windows x64 only; not run by this stack
 └── protocol/
 ```
 
@@ -104,7 +107,9 @@ Details and production guidance: [`docs/DEPLOY.md`](docs/DEPLOY.md).
 | `make down` | Stop containers; named volumes are kept |
 | `make logs` | Follow logs for all running services |
 | `make ps` | Show service and health status |
-| `make config` | Render and validate base, VPS, release, observability, and tunnel models |
+| `make config` | Render and validate base, VPS, release, observability, scale, and tunnel models |
+| `make validate` | Static CI-equivalent checks: compose models, env coverage, release pins, Prometheus, Caddy |
+| `make smoke` | Probe the local loopback pool/scorer/web; never the production host |
 | `make obs-up` | Start Prometheus and Grafana with the observability overlay |
 | `make obs-down` | Stop the observability containers, keeping volumes |
 | `make db-up` | Start Postgres and Redis and wait for health |

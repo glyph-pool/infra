@@ -1,0 +1,23 @@
+{
+  "config": {
+    "ingress": [
+      {
+        "hostname": "api.pool.glyphq.org",
+        "service": "http://127.0.0.1:4000",
+        "originRequest": {
+          "connectTimeout": 5,
+          "tcpKeepAlive": 30,
+          "keepAliveTimeout": 90,
+          "httpHostHeader": "api.pool.glyphq.org",
+          "http2Origin": false
+        }
+      },
+      {
+        "service": "http_status:404"
+      }
+    ],
+    "warp-routing": {
+      "enabled": false
+    }
+  }
+}

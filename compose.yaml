@@ -57,6 +57,11 @@ services:
   scorer:
     build:
       context: ${SCORER_CONTEXT:-../scorer}
+      args:
+        # Build provenance surfaced by `glyph-scorer --version`, the
+        # X-Scorer-Version header, and the scorer metrics. Defaults to
+        # 000000000000 (no provenance); set it for local/VPS builds.
+        GIT_SHA: ${SCORER_GIT_SHA:-000000000000}
     restart: unless-stopped
     logging: *default-logging
     environment:
@@ -73,6 +78,17 @@ services:
       - "127.0.0.1:${SCORER_HOST_PORT:-4100}:4100"
     networks:
       - backend
+    # The scorer is a stateless CPU-bound process: it writes nothing to disk,
+    # binds only 4100, and needs no capabilities. Run it the way its own image
+    # documents (`--read-only --tmpfs /tmp`). /healthz is the liveness probe;
+    # readiness is a separate signal the pool gates job issuance on.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "glyph-scorer", "healthcheck", "--url", "http://127.0.0.1:4100/healthz"]
       interval: 10s
@@ -160,7 +176,7 @@ services:
           "CMD",
           "bun",
           "-e",
-          "fetch('http://127.0.0.1:4000/readyz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+          "fetch('http://127.0.0.1:4000/readyz', { signal: AbortSignal.timeout(4000) }).then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
         ]
       interval: 15s
       timeout: 5s

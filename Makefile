@@ -10,8 +10,11 @@ OBS_COMPOSE := $(COMPOSE) $(COMPOSE_FLAGS) -f compose.yaml -f compose.observabil
 # The pool checkout owns the schema and the drizzle-kit migration command.
 POOL_DIR ?= ../pool
 BUN ?= bun
+# Container images used only by local static validation (never production).
+CADDY_IMAGE ?= caddy:2-alpine
+PROMETHEUS_IMAGE ?= prom/prometheus:v3.16.0
 
-.PHONY: up down logs ps config obs-up obs-down backup backup-verify restore db-up db-down db-migrate
+.PHONY: up down logs ps config validate check-release smoke obs-up obs-down backup backup-verify restore db-up db-down db-migrate
 
 up:
 	$(COMPOSE) $(COMPOSE_FLAGS) up -d --build
@@ -25,9 +28,10 @@ logs:
 ps:
 	$(COMPOSE) $(COMPOSE_FLAGS) ps
 
-# Render every supported model: base, API-only VPS, observability overlay, and
-# the developer tunnel profile. Values needed only by a profile are defaulted
-# here so a fresh checkout validates without inventing secrets in .env.
+# Render every supported model: base, API-only VPS, digest-pinned release,
+# observability overlay, local scale overlay, and the developer tunnel profile.
+# Values needed only by a profile are defaulted here so a fresh checkout
+# validates without inventing secrets in .env.
 config:
 	@set -a; \
 	if [ -f "$(CONFIG_ENV_FILE)" ]; then . "$(CONFIG_ENV_FILE)"; fi; \
@@ -42,8 +46,74 @@ config:
 	POOL_MIGRATOR_IMAGE="$${POOL_MIGRATOR_IMAGE:-registry.example/glyph-pool/pool-migrator@sha256:0000000000000000000000000000000000000000000000000000000000000000}" \
 	$(COMPOSE) --env-file $(CONFIG_ENV_FILE) -f compose.yaml -f compose.vps.yaml -f compose.release.yaml config --quiet && \
 	$(COMPOSE) --env-file $(CONFIG_ENV_FILE) -f compose.yaml -f compose.observability.yaml config --quiet && \
+	$(COMPOSE) --env-file $(CONFIG_ENV_FILE) -f compose.yaml -f compose.scale.yaml config --quiet && \
 	$(COMPOSE) --env-file $(CONFIG_ENV_FILE) --profile tunnel config --quiet && \
 	echo "compose models valid"
+
+# Static checks that need no running stack and never contact production. This
+# is the same gate CI runs, plus the local Caddy and Prometheus validators.
+validate: config
+	@echo "==> environment and repository checks"
+	@missing=0; \
+	while IFS= read -r variable; do \
+		if ! grep -qE "^$${variable}=" .env.example; then \
+			echo ".env.example is missing $${variable}" >&2; \
+			missing=1; \
+		fi; \
+	done < <(grep -hoE '\$${[A-Z_][A-Z0-9_]*' \
+		compose.yaml compose.vps.yaml \
+		compose.observability.yaml compose.scale.yaml \
+		| sed 's/^\$${//' | sort -u); \
+	if [ "$$missing" -ne 0 ]; then exit 1; fi
+	@if grep -Eq '^(POSTGRES_PASSWORD|BETTER_AUTH_SECRET|PROVIDER_TOKEN|GRAFANA_ADMIN_PASSWORD|TURNSTILE_SECRET_KEY)=[^[:space:]]' .env.example; then \
+		echo ".env.example must ship empty required secrets" >&2; exit 1; \
+	fi
+	@if command -v git >/dev/null 2>&1; then \
+		tracked="$$(git ls-files -- .env .env.release)"; \
+		if [ -n "$$tracked" ]; then \
+			echo "secret environment files are tracked: $$tracked" >&2; exit 1; \
+		fi; \
+	fi
+	@$(MAKE) --no-print-directory check-release
+	@echo "==> prometheus config"
+	@docker run --rm --entrypoint /bin/sh \
+		-v "$(CURDIR)/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+		$(PROMETHEUS_IMAGE) -c \
+		'touch /tmp/metrics-token && promtool check config /etc/prometheus/prometheus.yml'
+	@echo "==> Caddyfile"
+	@docker run --rm \
+		-e POOL_SITE_ADDRESS=http://pool.glyphq.org \
+		-e API_SITE_ADDRESS=http://api.pool.glyphq.org \
+		-v "$(CURDIR)/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+		$(CADDY_IMAGE) caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+	@echo "validation passed"
+
+# Require digest pins in a release env file when one is present. Floating tags
+# are never a valid production release.
+check-release:
+	@if [ -f ".env.release" ]; then \
+		for key in POOL_IMAGE POOL_MIGRATOR_IMAGE; do \
+			value="$$(sed -n "s/^$${key}=//p" .env.release | tail -1)"; \
+			case "$$value" in \
+				*@sha256:*) hex="$${value##*@sha256:}"; \
+					if ! printf '%s' "$$hex" | grep -Eq '^[0-9a-f]{64}$$'; then \
+						echo "$$key has a malformed digest" >&2; exit 1; \
+					fi ;; \
+				"") echo "$$key is unset in .env.release" >&2; exit 1 ;; \
+				*) echo "$$key must be pinned by digest, not a tag" >&2; exit 1 ;; \
+			esac; \
+		done; \
+		echo "release pins valid"; \
+	else \
+		echo "no .env.release; skipping release pin check"; \
+	fi
+
+# Probe the local loopback stack. Fails fast when a service is not running;
+# never point this at the production host.
+smoke:
+	@curl -fsS http://127.0.0.1:4000/readyz >/dev/null && echo "pool ready"
+	@curl -fsS http://127.0.0.1:4100/readyz >/dev/null && echo "scorer ready"
+	@curl -fsS http://127.0.0.1:3000/ >/dev/null && echo "web serving"
 
 # Local observability stack (Prometheus + Grafana). Requires
 # GRAFANA_ADMIN_PASSWORD; set METRICS_TOKEN to scrape the pool /metrics.
@@ -77,8 +147,9 @@ db-migrate:
 # Writes a verified custom-format dump plus `.toc` and `.sha256` sidecars. See
 # docs/BACKUP.md for encryption, upload, retention, and restore.
 backup:
-	@mkdir -p backups
-	@ts=$$(date -u +%Y%m%dT%H%M%SZ); \
+	@umask 077; \
+	mkdir -p backups; \
+	ts=$$(date -u +%Y%m%dT%H%M%SZ); \
 	file="backups/glyph-pool-$$ts.dump"; \
 	$(COMPOSE) $(COMPOSE_FLAGS) exec -T postgres \
 		sh -c 'pg_dump -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -Fc' \
@@ -88,14 +159,19 @@ backup:
 		< "$$file" > "$$file.toc" \
 		|| { rm -f "$$file" "$$file.toc"; echo "backup verification failed" >&2; exit 1; }; \
 	sha256sum "$$file" > "$$file.sha256"; \
+	date -u +%Y-%m-%dT%H:%M:%SZ > backups/last-success; \
 	echo "wrote $$file ($$(wc -c < "$$file") bytes)"; \
 	echo "toc $$file.toc"; \
 	echo "sha256 $$(cut -d' ' -f1 "$$file.sha256")"
 
-# Verify a dump copied from elsewhere before trusting it.
+# Verify a dump copied from elsewhere before trusting it. When the `.sha256`
+# sidecar travelled with the dump, the checksum is checked first.
 backup-verify:
 	@if [ -z "$(FILE)" ]; then \
 		echo "usage: make backup-verify FILE=backups/<dump>" >&2; exit 1; \
+	fi; \
+	if [ -f "$(FILE).sha256" ]; then \
+		sha256sum -c "$(FILE).sha256" || exit 1; \
 	fi; \
 	$(COMPOSE) $(COMPOSE_FLAGS) exec -T postgres pg_restore --list \
 		< "$(FILE)" > /dev/null \
@@ -113,7 +189,7 @@ restore:
 		echo "refusing to overwrite the database; pass CONFIRM=yes" >&2; exit 1; \
 	fi; \
 	if $(COMPOSE) $(COMPOSE_FLAGS) ps --status running --services 2>/dev/null | grep -qx pool; then \
-		echo "stop the pool first: $(COMPOSE) $(COMPOSE_FLAGS) stop pool web" >&2; exit 1; \
+		echo "stop the pool first: $(COMPOSE) $(COMPOSE_FLAGS) stop pool (and web on local compose)" >&2; exit 1; \
 	fi; \
 	$(COMPOSE) $(COMPOSE_FLAGS) exec -T postgres \
 		sh -c 'pg_restore -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" --clean --if-exists --no-owner' \

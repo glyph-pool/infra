@@ -28,4 +28,12 @@ scrape_configs:
     static_configs:
       # The scorer exposes unauthenticated /metrics; keep it on the private
       # backend network only and never route it through the edge.
+      #
+      # In the API-only VPS model this target is down until the optional
+      # `scorer` profile is started. That is expected; do not page on it there.
       - targets: ["scorer:4100"]
+
+  # cloudflared is deliberately absent. Its metrics listener is a dev-profile
+  # container on the `edge` network, and on the VPS it is a host process bound
+  # to 127.0.0.1:20241; exposing it to the `backend` network to scrape it would
+  # widen the trust boundary. Use Cloudflare analytics and host-level checks.

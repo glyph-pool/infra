@@ -11,8 +11,10 @@ restart.
 Common commands:
 
 ```bash
+make validate              # static checks; safe, never contacts production
 make ps
 make logs
+make smoke                 # loopback pool/scorer/web only
 docker compose --env-file .env logs --since 30m pool caddy cloudflared
 docker compose --env-file .env restart pool
 docker compose --env-file .env exec -T postgres \
@@ -78,11 +80,71 @@ refreshes work, phase changes arrive before job pushes.
 **After**: compare provider event IDs against pool logs for gaps; verify no
 duplicate assignment handling via dedup IDs.
 
+## Miner cannot connect
+
+**Symptoms**: miner shows reconnects, `welcome` never arrives, handshake 401,
+TLS failures, or the TUI reports `scorer.unavailable`. Mining state can be
+degraded server-side without any WebSocket error.
+
+**Immediate**
+
+1. Confirm the client is supported: releases are **Linux x86_64 and Windows
+   x64 only**. There is no macOS or ARM build. Running from a source checkout
+   is a development path, not the release installer.
+2. Confirm the pool is reachable and not rate-limited:
+   `curl -fsS https://api.pool.glyphq.org/readyz` and
+   `curl -fsS https://api.pool.glyphq.org/v1/public/status`. `/readyz` covers
+   Postgres/migrations/Redis; provider or scorer degradation does not fail it.
+3. Check the Rig ID: it is created in the dashboard, stored locally with mode
+   `0600`, and can be revoked. A revoked or mistyped rig token fails the
+   handshake, not the TLS connection.
+4. Confirm the WebSocket path: the miner appends `/gpp/v1` to its configured
+   origin (`wss://api.pool.glyphq.org`). A proxy that strips upgrade headers or
+   Cloudflare Access in front of the API hostname breaks it; Access belongs only
+   on private operator hostnames.
+5. Verify version/ABI: the miner needs its matching `libglyph_scorer` (ABI 2)
+   beside the binary or via `GLYPH_SCORER_LIB`. Never copy the pool's scorer
+   library into a miner; run `glyph-miner --version` and the TUI's library
+   diagnostics.
+6. If only jobs are missing, the pool is likely `degraded` (no scorer/provider)
+   rather than unreachable. Watch `mining.mode` in `/v1/public/status`.
+
+**Recovery**: `welcome` received, heartbeats advance, epoch/job arrives, and a
+test share is accepted. The miner never contacts a Qubic node or the provider
+directly.
+
+**After**: record miner version, OS/arch, network path (VPN/proxy), and the
+pool error code. Do not change pool scoring or provider credentials to fix a
+single client.
+
+## Backup job failed
+
+**Symptoms**: the scheduled job reports non-zero, no new object appears in
+`postgres/daily/...`, or `backups/last-success` is stale. `make backup` fails
+loudly when the stack is down or the dump cannot be verified.
+
+1. Run `make backup` manually and read the first error. A stopped Postgres or a
+   full disk is the common cause; fix that before retrying.
+2. Verify the new dump with `make backup-verify FILE=...` (it checks the
+   `.sha256` sidecar when present).
+3. Encrypt and upload before considering the incident closed. Keep the local
+   encrypted copy until the object is confirmed.
+4. If the failure spans several scheduled runs, take an ad-hoc dump before any
+   deploy or migration and escalate the RPO gap in the incident log.
+5. Never delete the previous verified backup while the newest one is unproven.
+
+**After**: record the failed window, the last verified backup time, and whether
+the scheduler alert fired. Do not rely on Prometheus for this signal: no
+backup-freshness metric is exported.
+
 ## Scorer saturation
 
-The VPS overlay does not run a scorer. Until one is deployed, `/readyz` stays
-200 while `/v1/public/status` reports `mining.mode: "degraded"` and
-`scorer_not_configured`; that is expected and no job is issued.
+The default API-only VPS model starts no scorer, so `/readyz` stays 200 while
+`/v1/public/status` reports `mining.mode: "degraded"` and
+`scorer_not_configured`; that is expected and no job is issued. The live host
+runs the optional scorer profile (see `docs/VPS.md`), where this runbook
+applies. A scorer that is merely old, unpinned, or locally rebuilt is still a
+production dependency: record its source commit when it changes.
 
 **Symptoms**: scorer healthcheck failing, pool scoring timeouts, rising queue
 depth/CPU, share verdict latency increasing.
@@ -93,7 +155,8 @@ a workaround.
 
 **Immediate**
 
-1. Check scorer health and logs; distinguish crash, OOM, and slow scoring.
+1. Check scorer health and logs; distinguish crash, OOM, and slow scoring. Read
+   `/healthz` and `/readyz` separately: the container healthcheck is liveness.
 2. Inspect ANN/task sizes and scoring concurrency. A single oversized artifact
    can starve the queue.
 3. Scale the scorer (stateless) and/or raise CPU:
@@ -103,12 +166,19 @@ a workaround.
      up -d --scale scorer=2
    ```
 
-   Create the override with `ports: !reset []` for pool/scorer first; see
-   `docs/DEPLOY.md` §8. Published ports cannot be shared by replicas.
+   The committed `compose.scale.yaml` clears the loopback debug ports for
+   `pool` and `scorer`; see `docs/DEPLOY.md` §8. Published ports cannot be
+   shared by replicas. Never use it on the VPS, which needs `127.0.0.1:4000`.
 4. Restarting a scorer replica is safe; in-flight shares are retried by the
-   pool, subject to `SCORER_TIMEOUT_MS` and idempotency.
+   pool, subject to `SCORER_TIMEOUT_MS` and idempotency. On the VPS, restart it
+   only through the optional profile:
+   `docker compose -f compose.yaml -f compose.vps.yaml --profile scorer --env-file .env restart scorer`.
 5. Keep `SCORER_TIMEOUT_MS` above observed p99 scoring time; raising it without
    fixing saturation only hides the queue.
+6. The pool's default `SCORER_TIMEOUT_MS` (20 s) is shorter than the scorer's
+   default 30 s deadline. On timeout the pool retries; the scorer may still be
+   finishing the abandoned request. Lower `SCORER_DEADLINE_MS` below the pool
+   timeout if wasted work matters more than a generous server budget.
 
 **Recovery**: healthchecks pass, scoring latency below timeout, queue drains,
 no shares accepted without a score.
@@ -172,11 +242,14 @@ backup. Review who can invoke the signer.
 
 **Immediate**
 
-1. Stop the pool and web to prevent writes during promotion:
+1. Stop the pool to prevent writes during promotion. There is no web container
+   on the VPS (the web is a Worker):
 
    ```bash
-   docker compose --env-file .env stop pool web
+   docker compose -f compose.yaml -f compose.vps.yaml --env-file .env stop pool
    ```
+
+   Local compose also stops `web`: `docker compose --env-file .env stop pool web`.
 
 2. Confirm the primary is actually down; do not start a second writable primary.
 3. Managed Postgres: trigger the provider's failover, then update the database
@@ -185,7 +258,8 @@ backup. Review who can invoke the signer.
 4. Start Postgres, run `pg_isready`, then apply migrations (forward-only; a
    failover does not skip a migration).
 5. Start the pool and verify health, assignment polling, ledger tips, and
-   sequences. Restart web last.
+   sequences. The web is a Worker in production, so there is nothing to restart
+   here; local compose may restart `web` last.
 6. Confirm the old primary cannot accept writes (fence it) before rejoining.
 
 **Recovery**: pool health, no connection errors, ledger chain continuous,

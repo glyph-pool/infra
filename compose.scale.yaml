@@ -1,0 +1,17 @@
+# Local/staging scaling overlay.
+#
+# Published host ports cannot be shared by replicas. This overlay removes the
+# loopback debug ports for the stateless services so several replicas can run
+# behind Caddy/Docker DNS:
+#
+#   docker compose --env-file .env -f compose.yaml -f compose.scale.yaml \
+#     up -d --scale pool=3 --scale scorer=2
+#
+# Never use this on a host that needs direct 127.0.0.1:4000/4100 access, and
+# never add it to the production release model: the VPS publishes the pool on
+# 127.0.0.1:4000 for the Tunnel.
+services:
+  pool:
+    ports: !reset []
+  scorer:
+    ports: !reset []

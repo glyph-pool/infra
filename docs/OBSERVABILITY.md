@@ -15,12 +15,15 @@ They must be derived from a measured baseline and the product's error budget.
 
 Prometheus config: [`../prometheus/prometheus.yml`](../prometheus/prometheus.yml).
 
-- `pool:4000/metrics` — implemented: process/build gauges, HTTP request counter
+- `pool:4000/metrics` — implemented: build/process gauges, HTTP request counter
   and latency histogram by matched route, readiness gauges, mining runtime and
-  current-epoch job/share/identity gauges. WS, provider-client, scorer-client,
-  ledger and payout families remain targets.
+  current-epoch job/share/identity gauges, provider assignment/SSE state,
+  WebSocket session/pending-share/backpressure counters, and ledger/payout
+  gauges. Still missing: a scorer HTTP client family, Postgres/Redis exporter
+  metrics, and backup freshness.
 - `scorer:4100/metrics` — implemented: request counts/durations by endpoint,
-  error codes, batch size, queue depth and in-flight requests.
+  error codes, batch size, queue depth, in-flight requests, random-pool
+  derivations, and build/backend info.
 - Prometheus self-scrape.
 
 The pool requires `Authorization: Bearer $METRICS_TOKEN` and returns `404` when
@@ -36,13 +39,30 @@ Start the overlay (set `GRAFANA_ADMIN_PASSWORD` and, to scrape the pool,
 make obs-up
 # equivalent: docker compose --env-file .env \
 #   -f compose.yaml -f compose.observability.yaml up -d prometheus grafana
+
+make validate   # promtool + Caddy + compose checks; pulls no application images
 ```
+
+The overlay's own healthchecks probe `/-/healthy` (Prometheus) and
+`/api/health` (Grafana). Neither stack needs the application containers to be
+running for `make validate`, so the check is safe on a workstation with no
+stack.
 
 Prometheus: <http://127.0.0.1:9090>
 Grafana: <http://127.0.0.1:3001>
 
 Both bind to loopback. In production, publish Grafana only through Cloudflare
-Access; never expose Prometheus.
+Access; never expose Prometheus. The overlay defaults to pinned
+`prom/prometheus:v3.16.0` and `grafana/grafana:13.4.0`; production should pin
+both by digest via `PROMETHEUS_IMAGE` / `GRAFANA_IMAGE`. Do not use floating
+tags on a host you expect to reproduce.
+
+The scorer job is only valid where a scorer runs. On the API-only VPS model the
+scorer target is down until the optional `scorer` profile is started; that is
+expected, not a Prometheus fault. Do not page on `up{job="scorer"}` there until
+a scorer is provisioned. Prometheus and Grafana can run on the API host with
+`-f compose.observability.yaml`; they join the private `backend` network and
+publish no public port.
 
 Metric naming convention: lowercase snake_case with a stable service prefix.
 The pool uses `glyph_pool_` (`glyph_pool_http_requests_total`,
@@ -63,7 +83,11 @@ convention.
   connections and slow queries, Redis memory and evictions.
 - **Edge**: Cloudflare Worker/API Tunnel 4xx/5xx, WAF and rate-limit hits,
   Worker proxy failures. Local Caddy request and body-rejection metrics are
-  developer-stack only.
+  developer-stack only. `cloudflared` exposes `/metrics` on its own listener,
+  but this Prometheus config does not scrape it: in production the metrics port
+  is bound to `127.0.0.1` on the host, not on the `backend` network. Use
+  Cloudflare analytics plus a host-level scrape/tunnel-health check; do not
+  open the tunnel metrics port to a shared network.
 
 Do not add alerts for metrics before the metric exists and has a baseline.
 

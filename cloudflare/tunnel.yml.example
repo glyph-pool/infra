@@ -5,9 +5,15 @@
 # API at api.pool.glyphq.org plus private operator hostnames. It must never
 # carry pool.glyphq.org or a web origin.
 #
+# Production currently uses a *remotely managed* tunnel (glyph-pool-vps) whose
+# ingress is served from Cloudflare. That remote body is mirrored in
+# tunnel.remote.json.example; keep the two files in sync. This file is the
+# locally-managed equivalent, for a host that cannot use a tunnel token.
+#
 # The pool API listens on 127.0.0.1:4000. The Grafana hostname is an operator
-# surface and stays private behind Cloudflare Access; the unauthenticated scorer
-# is deliberately absent.
+# surface and stays private behind Cloudflare Access; the unauthenticated
+# scorer is deliberately absent. Grafana is not currently deployed, so its
+# ingress rule is commented out below.
 #
 # To use this file:
 #   1. cloudflared tunnel create glyph-pool-origin
@@ -15,10 +21,8 @@
 #   3. Replace the UUID below and mount both files into the cloudflared
 #      service on the VPS.
 #   4. cloudflared tunnel route dns glyph-pool-origin api.pool.glyphq.org
-#      cloudflared tunnel route dns glyph-pool-origin grafana.pool.internal
-#   5. Protect the private Grafana hostname with Cloudflare Access. The API
-#      hostname is public because miner/TUI WebSocket clients connect to it
-#      directly; protect it with WAF and rate limits, not Access.
+#   5. The API hostname is public because miner/TUI WebSocket clients connect
+#      to it directly; protect it with WAF and rate limits, not Access.
 #
 # The scorer has no application authentication and must not be tunneled. Reach
 # it on the private Compose network or a private VPS interface until an
@@ -26,6 +30,13 @@
 #
 # The compose `tunnel` profile is a separate, dev-only tunnel that fronts
 # Caddy. Do not reuse this file or that profile for production.
+#
+# Validate after changing ingress:
+#   cloudflared tunnel --config /etc/cloudflared/config.yml ingress validate
+#
+# Keep `http2Origin` off. The API origin is plain HTTP on loopback, and
+# WebSocket upgrades must reach it over HTTP/1.1. HTTP/2 to the origin requires
+# an HTTPS origin and is not supported by this deployment.
 
 tunnel: REPLACE_WITH_TUNNEL_UUID
 credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_UUID.json
@@ -34,16 +45,27 @@ ingress:
   - hostname: api.pool.glyphq.org
     service: http://127.0.0.1:4000
     originRequest:
+      # Loopback connects are immediate; fail fast instead of holding an edge
+      # request open when the API process is restarting.
       connectTimeout: 5s
+      # Keep the origin TCP path warm between HTTP requests. These values do
+      # not limit WebSocket sessions.
+      tcpKeepAlive: 30s
+      keepAliveTimeout: 90s
       httpHostHeader: api.pool.glyphq.org
-      # Public API and miner WebSocket entry point. This is the Worker's
-      # API_ORIGIN. Keep auth and mutating routes under WAF/rate limits.
+      http2Origin: false
+    # Public API and miner WebSocket entry point. This is the Worker's
+    # API_ORIGIN. Keep auth and mutating routes under WAF/rate limits. Never
+    # put this hostname behind Cloudflare Access: GPP/1 authenticates with a
+    # rig token inside the WebSocket handshake.
 
-  - hostname: grafana.pool.internal
-    service: http://127.0.0.1:3001
-    originRequest:
-      connectTimeout: 10s
-      httpHostHeader: grafana.pool.internal
-      # Protect with Cloudflare Access, operator emails only.
+  # Grafana is not deployed. Uncomment this rule only in the same change that
+  # creates the grafana.pool.internal Access application; operator emails or a
+  # service token only.
+  # - hostname: grafana.pool.internal
+  #   service: http://127.0.0.1:3001
+  #   originRequest:
+  #     connectTimeout: 10s
+  #     httpHostHeader: grafana.pool.internal
 
   - service: http_status:404
