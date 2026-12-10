@@ -5,8 +5,9 @@
 # API at api.pool.glyphq.org plus private operator hostnames. It must never
 # carry pool.glyphq.org or a web origin.
 #
-# The pool API listens on 127.0.0.1:4000. The scorer and Grafana hostnames are
-# for future/operator surfaces and stay private behind Cloudflare Access.
+# The pool API listens on 127.0.0.1:4000. The Grafana hostname is an operator
+# surface and stays private behind Cloudflare Access; the unauthenticated scorer
+# is deliberately absent.
 #
 # To use this file:
 #   1. cloudflared tunnel create glyph-pool-origin
@@ -14,11 +15,14 @@
 #   3. Replace the UUID below and mount both files into the cloudflared
 #      service on the VPS.
 #   4. cloudflared tunnel route dns glyph-pool-origin api.pool.glyphq.org
-#      cloudflared tunnel route dns glyph-pool-origin scorer-origin.pool.internal
 #      cloudflared tunnel route dns glyph-pool-origin grafana.pool.internal
-#   5. Protect the private hostnames with Cloudflare Access. The API hostname
-#      is public because miner/TUI WebSocket clients connect to it directly;
-#      protect it with WAF and rate limits, not Access.
+#   5. Protect the private Grafana hostname with Cloudflare Access. The API
+#      hostname is public because miner/TUI WebSocket clients connect to it
+#      directly; protect it with WAF and rate limits, not Access.
+#
+# The scorer has no application authentication and must not be tunneled. Reach
+# it on the private Compose network or a private VPS interface until an
+# authenticated egress design exists.
 #
 # The compose `tunnel` profile is a separate, dev-only tunnel that fronts
 # Caddy. Do not reuse this file or that profile for production.
@@ -34,14 +38,6 @@ ingress:
       httpHostHeader: api.pool.glyphq.org
       # Public API and miner WebSocket entry point. This is the Worker's
       # API_ORIGIN. Keep auth and mutating routes under WAF/rate limits.
-
-  - hostname: scorer-origin.pool.internal
-    service: http://127.0.0.1:4100
-    originRequest:
-      connectTimeout: 5s
-      httpHostHeader: scorer-origin.pool.internal
-      # The pool calls this route with an Access service token and
-      # SCORER_SHARED_SECRET. Never publish it on a public hostname.
 
   - hostname: grafana.pool.internal
     service: http://127.0.0.1:3001

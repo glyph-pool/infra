@@ -9,9 +9,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  workflows:
+    name: workflows
+    uses: glyph-pool/.github/.github/workflows/workflow-lint.yml@main
+
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       # `.env.example` intentionally leaves required secrets empty; compose
       # interpolation needs non-empty CI-only values to validate the model.
@@ -22,11 +31,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate compose model
+      - name: Validate compose models
         run: |
           docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example --profile tunnel config --quiet
           docker compose --env-file .env.example \
-            --profile tunnel --profile observability config --quiet
+            -f compose.yaml -f compose.observability.yaml config --quiet
+
+      - name: Validate VPS and release overlays
+        run: |
+          docker compose --env-file .env.example \
+            -f compose.yaml -f compose.vps.yaml config --quiet
+          POOL_IMAGE=registry.example/glyph-pool/pool@sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+          POOL_MIGRATOR_IMAGE=registry.example/glyph-pool/pool-migrator@sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+            docker compose --env-file .env.example \
+              -f compose.yaml -f compose.vps.yaml -f compose.release.yaml config --quiet
+
+      - name: Check .env.example covers compose variables
+        run: |
+          missing=0
+          while IFS= read -r variable; do
+            if ! grep -qE "^${variable}=" .env.example; then
+              echo ".env.example is missing ${variable}" >&2
+              missing=1
+            fi
+          done < <(grep -hoE '\$\{[A-Z_][A-Z0-9_]*' \
+            compose.yaml compose.vps.yaml compose.observability.yaml \
+            | sed 's/^\${//' | sort -u)
+          exit "$missing"
 
       - name: Check examples ship no placeholder secrets
         run: |
@@ -34,6 +66,13 @@ jobs:
             echo "required secret examples must be empty" >&2
             exit 1
           fi
+
+      - name: Validate Prometheus config
+        run: |
+          docker run --rm --entrypoint /bin/sh \
+            -v "$PWD/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+            prom/prometheus:latest -c \
+            'touch /tmp/metrics-token && promtool check config /etc/prometheus/prometheus.yml'
 
       - name: Parse YAML files
         run: |

@@ -122,13 +122,13 @@ cd ../web
 cp .env.example .env          # first run only
 ```
 
-Set the local server-only API origin and keep the dev origin:
+Set the local server-only API origin:
 
 ```dotenv
-ORIGIN=http://localhost:3000
-PORT=3000
 API_ORIGIN=http://localhost:4000
-PUBLIC_TURNSTILE_SITE_KEY=
+PORT=3000
+HOSTNAME=0.0.0.0
+NEXT_PUBLIC_TURNSTILE_SITE_KEY=
 ```
 
 Then:
@@ -139,9 +139,9 @@ bun run dev
 ```
 
 Open <http://localhost:3000/register>. The browser calls same-origin `/api/*`;
-the SvelteKit route proxies `/api/auth/*` unchanged and `/api/v1/*` to the
-pool's `/v1/*`. Leave `PUBLIC_TURNSTILE_SITE_KEY` empty so the widget is not
-rendered and the pool does not require Turnstile.
+the Next route handler proxies `/api/auth/*` unchanged and `/api/v1/*` to the
+pool's `/v1/*`. Leave `NEXT_PUBLIC_TURNSTILE_SITE_KEY` empty so the widget is
+not rendered and the pool does not require Turnstile.
 
 ## 6. Sign-up and sign-in over HTTP
 

@@ -15,7 +15,8 @@ make ps
 make logs
 docker compose --env-file .env logs --since 30m pool caddy cloudflared
 docker compose --env-file .env restart pool
-docker compose --env-file .env exec -T postgres psql -U glyph -d glyph_pool
+docker compose --env-file .env exec -T postgres \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 ## Provider outage
@@ -79,6 +80,10 @@ duplicate assignment handling via dedup IDs.
 
 ## Scorer saturation
 
+The VPS overlay does not run a scorer. Until one is deployed, `/readyz` stays
+200 while `/v1/public/status` reports `mining.mode: "degraded"` and
+`scorer_not_configured`; that is expected and no job is issued.
+
 **Symptoms**: scorer healthcheck failing, pool scoring timeouts, rising queue
 depth/CPU, share verdict latency increasing.
 
@@ -113,7 +118,9 @@ adjust replica count from measured throughput.
 
 ## Payout signer
 
-The signer is isolated. There are no payout keys, seed phrases, or KMS
+The signer is **not implemented**. These steps apply only after an isolated
+signer exists; until then `PAYOUT_SIGNER_*` stays empty and payouts are
+operator-recorded. The signer is isolated. There are no payout keys, seed phrases, or KMS
 credentials in compose, `.env`, or the pool image. If it is unavailable,
 payouts stop; that is the correct failure mode.
 
@@ -139,6 +146,24 @@ manual approval for the first batch after the incident.
 
 **After**: verify no key material was copied into a container, image layer, or
 backup. Review who can invoke the signer.
+
+## Ledger integrity failure
+
+**Symptoms**: `GET /v1/admin/accounting/integrity` returns `409`, or the
+`unbalanced` array or `duplicateKeys` count is non-zero.
+
+1. Stop new credits and payout approvals. Do not edit ledger rows by hand.
+2. Capture the integrity response, the affected transaction IDs, pool logs, and
+   a fresh Postgres dump before changing anything.
+3. Identify whether the imbalance came from a deployment, a restore, or a
+   concurrent write. Compare against the last known-good backup and audit log
+   (`GET /v1/admin/accounting/audit`).
+4. Restore the verified backup if the live database cannot be reconciled; follow
+   the restore drill in `docs/BACKUP.md`.
+5. Reconcile provider balances before resuming credits, then resume payouts only
+   after a manual approval.
+
+**Never** run `UPDATE`/`DELETE` on ledger tables to make the check pass.
 
 ## Database failover
 

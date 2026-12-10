@@ -1,11 +1,11 @@
 # VPS API deployment
 
-Status: canonical production path for the pool API. The web is a Cloudflare
-Worker at `https://pool.glyphq.org`; the VPS runs the Hono pool API,
-PostgreSQL, and Redis. The API is published only through a Cloudflare Tunnel
+Status: canonical production target for the pool API; nothing here is deployed yet. The web is a
+Cloudflare Worker at `https://pool.glyphq.org`; the VPS is intended to run the Hono pool API,
+PostgreSQL and Redis. The API is published only through a Cloudflare Tunnel
 hostname `https://api.pool.glyphq.org` backed by `127.0.0.1:4000`. There is no
-Caddy and no public HTTP port on this host. The native scorer and payout signer
-are not deployed yet.
+Caddy and no public HTTP port on this host. The native scorer is implemented
+but not deployed here; the payout signer is not implemented.
 
 ## Host
 
@@ -24,14 +24,16 @@ are not deployed yet.
   pool/    # clone of glyph-pool/pool at main
 ```
 
-`infra/compose.vps.yaml` removes the pool's dependency on the unimplemented
-scorer and starts only `postgres`, `redis`, and `pool`.
+`infra/compose.vps.yaml` removes the pool's dependency on the scorer and starts only `postgres`,
+`redis`, and `pool`. The scorer is implemented in its repository but is not deployed on this host
+yet; set `SCORER_URL` when a private scorer is provisioned.
 
 ## Environment
 
 Create `/opt/glyph-pool/infra/.env` with mode `0600`. Required values:
 
 ```dotenv
+NODE_ENV=production
 POSTGRES_PASSWORD=<random>
 POSTGRES_USER=glyph
 POSTGRES_DB=glyph_pool
@@ -40,12 +42,14 @@ PUBLIC_WEB_URL=https://pool.glyphq.org
 API_ORIGIN=https://api.pool.glyphq.org
 COOKIE_DOMAIN=
 ADMIN_USER_IDS=
-PROVIDER_BASE_URL=https://provider.example
+PROVIDER_BASE_URL=<provider API base URL>
 PROVIDER_TOKEN=<provider partner token>
 TURNSTILE_SECRET_KEY=<Turnstile secret>
 TURNSTILE_SITE_KEY=<Turnstile site key>
 TURNSTILE_OPT_OUT=false
 # SCORER_URL= (set only when the private scorer is deployed)
+# PUBLIC_API_BASE_URL= (optional; defaults to API_ORIGIN)
+# METRICS_TOKEN= (optional; enables the private /metrics scrape)
 ```
 
 - Compose maps `PUBLIC_WEB_URL` to both the pool's `WEB_ORIGIN` and
@@ -55,8 +59,9 @@ TURNSTILE_OPT_OUT=false
   session cookie stays host-only. If an operator deliberately shares sessions
   with the API host, the pool accepts only the exact `.pool.glyphq.org` value.
   Never set `.glyphq.org`.
-- `API_ORIGIN` is consumed by the web Worker, not the pool. It is the API
-  Tunnel hostname and is never exposed to the browser.
+- `API_ORIGIN` is the Worker's server-only proxy upstream. It is also the
+  fallback for the pool's `PUBLIC_API_BASE_URL` (task-artifact origin) when that
+  variable is empty; it is never exposed to the browser as a config value.
 - `ADMIN_USER_IDS` is a comma-separated list of immutable better-auth user IDs.
   Never use usernames; a signup or rename cannot claim admin.
 - `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` must be a coherent pair from
@@ -69,21 +74,10 @@ Do not commit `.env`.
 
 ## Start and migrate
 
-The pool image and the migrator image are pinned by digest per release. Keep a
-small release override alongside the compose files:
-
-```yaml
-# compose.release.yaml — pin the images; no build on the host
-services:
-  pool:
-    image: ${POOL_IMAGE:?set POOL_IMAGE to a digest}
-    build: !reset null
-  migrator:
-    image: ${POOL_MIGRATOR_IMAGE:?set POOL_MIGRATOR_IMAGE to a digest}
-    build: !reset null
-```
-
-The release environment adds the two digest variables:
+The pool image and the migrator image are pinned by digest per release through
+the committed `compose.release.yaml`, which clears each service's `build` so the
+host never builds application code. The release environment supplies the two
+digest variables:
 
 ```dotenv
 POOL_IMAGE=registry.example/glyph-pool/pool@sha256:<digest>
@@ -134,6 +128,10 @@ docker compose -f compose.yaml -f compose.vps.yaml --env-file .env \
 - Gate rollout on: migrator exited 0, `/readyz` 200, Postgres `pg_isready`
   accepting, Redis `PONG`, `/v1/public/status` 200, successful sign-in on a
   canary, and clean pool logs.
+- `/readyz` does **not** depend on the scorer. Until a scorer is deployed and
+  `SCORER_URL` points at it, `/v1/public/status` reports `mining.mode:
+  "degraded"` with `scorer_not_configured`; that is the expected state, not a
+  failed rollout. No job is issued until the scorer's `/readyz` answers ready.
 
 Upgrade only after the checks above pass on the new image. If they fail, use the
 rollback procedure below.
@@ -203,9 +201,38 @@ api.pool.glyphq.org -> http://127.0.0.1:4000
 
 Create the DNS CNAME `api.pool` to `<tunnel-id>.cfargotunnel.com` (proxied).
 Run `cloudflared` as a systemd service with the tunnel token stored in a
-root-owned `0600` environment file; never put the token in this repository. For
-a locally-managed tunnel, use `cloudflare/tunnel.yml.example`. Do not add a
-`pool.glyphq.org` rule; the web is a Worker.
+root-owned `0600` environment file; never put the token in this repository. A
+minimal unit:
+
+```ini
+# /etc/systemd/system/cloudflared-glyph-pool.service
+[Unit]
+Description=Cloudflare Tunnel for the Glyph Pool API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/cloudflared/glyph-pool.env
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:20241 run --token ${TUNNEL_TOKEN}
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+install -d -m 700 /etc/cloudflared
+install -m 600 /dev/null /etc/cloudflared/glyph-pool.env
+$EDITOR /etc/cloudflared/glyph-pool.env   # TUNNEL_TOKEN=<token>; no shell history
+systemctl daemon-reload
+systemctl enable --now cloudflared-glyph-pool
+```
+
+For a locally-managed tunnel, use `cloudflare/tunnel.yml.example`. Do not add a
+`pool.glyphq.org` or scorer rule; the web is a Worker and the scorer has no
+application authentication.
 
 Verify:
 
@@ -217,8 +244,9 @@ curl -fsS https://pool.glyphq.org/api/auth/get-session   # Worker same-origin pr
 
 ## Web
 
-The web Worker is deployed separately from `web/` and attached to the custom
-domain `https://pool.glyphq.org`. It calls this API through
+The web Worker is built and deployed separately from `web/` with the OpenNext
+adapter (`bun run deploy:cloudflare`) and attached to the custom domain
+`https://pool.glyphq.org`. It calls this API through
 `API_ORIGIN=https://api.pool.glyphq.org`; the browser uses same-origin
 `/api/*` and never sees the API hostname. The Worker maps `/api/auth/*`
 unchanged and `/api/v1/*` to `/v1/*`. Deploy the Worker from `main` after the
@@ -226,6 +254,6 @@ API checks pass. The pool allows the web origin through `WEB_ORIGIN`.
 
 ## Out of scope
 
-Scorer, share sessions, provider ingestion, ledger, payouts, and web-on-VPS.
-Add them only after their repositories have real implementations and tests.
-Caddy is not part of this deployment.
+Scorer deployment, share sessions, provider ingestion, ledger, payouts, and
+web-on-VPS. Add them only after their repositories have real implementations and
+tests. Caddy is not part of this deployment.

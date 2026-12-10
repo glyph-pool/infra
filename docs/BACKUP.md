@@ -1,22 +1,24 @@
 # Backup and restore
 
 Postgres holds the authoritative ledger (shares, verdicts, credit, balances,
-sessions metadata). Redis holds reconstructible state (sessions, leases,
-idempotency cache, SSE fan-out) and is not backed up as a source of truth. R2
-holds releases, task artifacts, and the encrypted database dumps.
+sessions, rigs, provider leases and the submission journal). Redis holds only
+reconstructible auth rate-limit windows today; it is not a source of truth and
+is not backed up. Task artifacts are also in Postgres in the current runtime.
+R2 holds releases and (when configured) encrypted database dumps.
 
 Backups are logical `pg_dump` custom-format archives. That keeps restores
 portable across Postgres 17 minor upgrades and lets a dump be verified without
 starting the stack. For minute-level RPO, add WAL archiving (pgBackRest or a
-managed Postgres offering) later; this scaffold targets a daily RPO.
+managed Postgres offering) later; this stack targets a daily RPO.
 
 ## What is backed up
 
 | Data | Location | Method |
 | --- | --- | --- |
 | Ledger, accounts, assignments, verdicts, balances | Postgres | `pg_dump -Fc`, encrypted |
-| Sessions, leases, idempotency cache | Redis | Not backed up; rebuilds |
-| Releases, task artifacts | R2 | Versioning/lifecycle on the bucket |
+| Auth rate-limit windows | Redis | Not backed up; rebuilds |
+| Releases | R2 | Versioning/lifecycle on the bucket |
+| Task artifacts | Postgres now; R2 target | Included in the Postgres dump today |
 | Compose env and configuration | Operator secret store | Not in git |
 
 Never copy `.env` into a backup bucket. Provider tokens, the auth secret, and
@@ -32,16 +34,16 @@ ls -lh backups/
 ```
 
 The target runs `pg_dump -Fc` inside the Postgres container and writes
-`backups/glyph-pool-<UTC timestamp>.dump`. It does not need the pool to be
-stopped: `pg_dump` takes a consistent snapshot. Large databases can take
-minutes; do not run it during a migration.
+`backups/glyph-pool-<UTC timestamp>.dump`, a `.toc` from `pg_restore --list`,
+and a `.sha256` sidecar. It aborts and deletes a partial or unverifiable dump.
+It does not need the pool to be stopped: `pg_dump` takes a consistent snapshot.
+Large databases can take minutes; do not run it during a migration.
 
-Verify the archive as soon as it is written:
+Re-verify a dump copied from elsewhere before trusting it:
 
 ```bash
-docker compose --env-file .env exec -T postgres pg_restore --list \
-  < backups/glyph-pool-<timestamp>.dump > /tmp/dump.toc
-head -20 /tmp/dump.toc
+make backup-verify FILE=backups/glyph-pool-<timestamp>.dump
+head -20 backups/glyph-pool-<timestamp>.dump.toc
 ```
 
 Encrypt before the dump leaves the host:
@@ -64,7 +66,13 @@ export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
 aws s3 cp "${latest}.age" \
   "s3://${R2_BUCKET_BACKUPS}/postgres/$(date -u +%Y/%m)/$(basename "${latest}.age")" \
   --endpoint-url "$R2_ENDPOINT"
+aws s3 cp "${latest}.sha256" \
+  "s3://${R2_BUCKET_BACKUPS}/postgres/$(date -u +%Y/%m)/$(basename "${latest}.sha256")" \
+  --endpoint-url "$R2_ENDPOINT"
 ```
+
+Upload the checksum alongside the ciphertext. Keep the `.toc` sidecar on the
+host for inspection; it is not required to decrypt or restore.
 
 `rclone copy` against an R2 remote is equivalent. Keep the `age` private key
 offline and separate from the R2 credentials: a stolen R2 token must not
@@ -82,6 +90,11 @@ Retention (adjust to policy; enforce with an R2 lifecycle rule):
 
 Tag a copy before every migration, destructive maintenance, or restore. A
 pre-restore dump is mandatory: the restore itself can be the incident.
+
+There is no backup container in compose. Schedule the same target from cron or a
+systemd timer on the host (or an external job that can reach the private
+database), then alert on a missing object. The stack must be running for
+`make backup`; the job fails loudly if it is not.
 
 ## Restore drill
 
@@ -104,17 +117,27 @@ dump. Record the result and the time to restore.
    ```
 3. **Restore in place** (destructive; only after step 1)
    ```bash
+   make restore FILE=/tmp/restore.dump CONFIRM=yes
+   ```
+   `make restore` refuses to run while the pool container is up, refuses an
+   `.age` archive, and requires `CONFIRM=yes`. The equivalent direct command is
+   ```bash
    docker compose --env-file .env exec -T postgres \
      sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner' \
      < /tmp/restore.dump
    ```
    For a clean-room drill, restore into a new database or a fresh volume
-   instead; never point production traffic at the drill database.
+   instead; never point production traffic at the drill database. On the VPS,
+   stop the pool container and run `pg_restore` against the private database,
+   or restore into a staging clone before promoting.
 4. **Forward-migrate**
    ```bash
-   cd ../pool
-   DATABASE_URL='postgres://glyph:<password>@127.0.0.1:5432/glyph_pool' \
-     bun run db:migrate
+   make db-migrate
+   ```
+   On the VPS, run the pinned migrator once instead:
+   ```bash
+   docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+     --env-file .env --env-file .env.release run --rm migrator
    ```
    Migrations should be a no-op or forward-only. A failed migration means the
    dump predates a required schema step; stop and investigate.
@@ -130,10 +153,16 @@ dump. Record the result and the time to restore.
    The second query must return no rows. Check that sequences are ahead of
    their tables' maximum IDs before accepting writes.
 6. **Ledger integrity**
-   - Confirm the restored ledger tip matches the dump metadata captured at
-     backup time (sequence/hash tip in the backup log).
-   - Run the pool's ledger verification check (ledger module docs in `pool/`)
-     and require a clean append-only chain with no gaps.
+   - Confirm the restored ledger tip matches the value recorded when the backup
+     was taken. The `.sha256`/`.toc` sidecars prove the archive is intact; they
+     do not prove ledger content, so keep the tip in the drill log.
+   - Run the pool's admin integrity endpoint and require `200` (a `409` means an imbalanced
+     transaction or duplicate idempotency key):
+
+     ```bash
+     curl -fsS --cookie "$ADMIN_SESSION_COOKIE" \
+       http://127.0.0.1:4000/v1/admin/accounting/integrity
+     ```
    - Reconcile balances and pending credits against the provider's balances
      for the tenant. The provider verdict is authoritative for credit; do not
      resume payouts on a mismatch.
@@ -167,7 +196,8 @@ restore is valid only when:
 
 - the dump restores without errors and passes `pg_restore --list`;
 - the restored ledger tip matches the value recorded when the backup was taken;
-- the pool's ledger verification reports a continuous chain;
+- `GET /v1/admin/accounting/integrity` returns `200` with no unbalanced transactions or duplicate
+  keys;
 - balances reconcile with the provider before any payout or credit is
   resumed; and
 - no manual `UPDATE`/`DELETE` was used to make the numbers agree.

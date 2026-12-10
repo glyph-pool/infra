@@ -1,37 +1,44 @@
 # Glyph Pool infrastructure
 
-Docker-first local development and staging scaffold for
+Docker-first local development and staging stack for
 [Glyph Pool](https://pool.glyphq.org), a community mining pool for Qubic L1.
-Production does not run this compose stack: the web is a Cloudflare Worker at
-`https://pool.glyphq.org` and the Bun/Hono pool API runs on the VPS at
-`127.0.0.1:4000`, exposed only through the Cloudflare Tunnel hostname
+The production target does not run this compose stack as-is: the web is a Cloudflare Worker at
+`https://pool.glyphq.org` and the Bun/Hono pool API is intended to run on the VPS at
+`127.0.0.1:4000`, exposed only through a Cloudflare Tunnel hostname
 `https://api.pool.glyphq.org`. Caddy here is developer-only. This repository
 owns orchestration: compose topology, local Caddy ingress, Cloudflare
 Tunnel/R2 guidance, observability, backup and operations documentation.
 Application code lives in the sibling repositories.
 
-**Status**: scaffold. Manifests, configuration, and documentation; no
-application logic, no running services beyond the standard images, no
-fabricated dashboards or alert thresholds.
+**Status**: orchestration implemented for the local/staging stack. `compose.yaml` builds and
+runs Postgres, Redis, the scorer, the pool API, the web app, and Caddy; the tunnel profile and the
+observability overlay are opt-in. The VPS overlay starts only the data plane and pool. There is no
+production deployment from this repository and no fabricated dashboards, alert rules, or SLO
+numbers. The pool and scorer expose `/metrics`; the scorer also exposes `/healthz` and `/readyz`.
+The payout signer is not implemented.
 
 ## Layout
 
 ```
 infra/
-├── compose.yaml                  # postgres, redis, scorer, pool, web, caddy, profiles
+├── compose.yaml                  # postgres, redis, scorer, pool, web, caddy
+├── compose.vps.yaml              # API-only overlay: data plane, pool, migrator
+├── compose.release.yaml          # pins pool/migrator images by digest (VPS)
+├── compose.observability.yaml    # Prometheus + Grafana overlay
 ├── .env.example                  # every variable, placeholders only
-├── Makefile                      # up/down/logs/ps/config/backup
+├── Makefile                      # up/down/logs/config/obs/backup/restore/db
 ├── caddy/Caddyfile               # local compose ingress (dev only), headers, WS/SSE
 ├── cloudflare/
 │   ├── tunnel.yml.example        # locally-managed tunnel ingress
 │   └── README.md                 # DNS, WAF, cache, Turnstile, R2 checklist
-├── prometheus/prometheus.yml     # pool + scorer scrape jobs
+├── prometheus/prometheus.yml     # pool (bearer) + scorer scrape jobs
 ├── grafana/
 │   ├── provisioning/             # datasource + dashboard provider
-│   └── dashboards/               # committed dashboard JSON
+│   └── dashboards/               # dashboard JSON (empty until a baseline exists)
 ├── docs/
 │   ├── LOCAL_AUTH.md
 │   ├── DEPLOY.md
+│   ├── VPS.md
 │   ├── CLOUDFLARE.md
 │   ├── BACKUP.md
 │   ├── OBSERVABILITY.md
@@ -47,7 +54,7 @@ glyph-pool/
 ├── infra/     # this repository
 ├── pool/      # API/WS service, port 4000
 ├── scorer/    # native scoring service, port 4100
-├── web/       # SvelteKit web, port 3000
+├── web/       # Next.js web (OpenNext on Cloudflare), port 3000
 ├── miner/
 └── protocol/
 ```
@@ -61,6 +68,8 @@ repositories are elsewhere.
 cp .env.example .env
 $EDITOR .env                       # set POSTGRES_PASSWORD, BETTER_AUTH_SECRET, PROVIDER_TOKEN
 make config
+make db-up                         # Postgres + Redis, waiting for health
+make db-migrate                    # requires Bun and the sibling pool checkout
 make up
 ```
 
@@ -73,10 +82,11 @@ Local surfaces (all loopback):
 | Web direct | <http://127.0.0.1:3000> |
 | Pool direct | <http://127.0.0.1:4000/healthz> |
 | Scorer direct | <http://127.0.0.1:4100/healthz> |
-| Prometheus (profile) | <http://127.0.0.1:9090> |
-| Grafana (profile) | <http://127.0.0.1:3001> |
+| Prometheus (observability overlay) | <http://127.0.0.1:9090> |
+| Grafana (observability overlay) | <http://127.0.0.1:3001> |
 
-The pool's schema is migrated from the `pool` checkout before first start:
+`make db-migrate` runs the pool's Drizzle migrations from the sibling checkout;
+`make up` after it is safe. Equivalent manual command:
 
 ```bash
 cd ../pool
@@ -94,22 +104,32 @@ Details and production guidance: [`docs/DEPLOY.md`](docs/DEPLOY.md).
 | `make down` | Stop containers; named volumes are kept |
 | `make logs` | Follow logs for all running services |
 | `make ps` | Show service and health status |
-| `make config` | Render and validate the compose model |
+| `make config` | Render and validate base, VPS, release, observability, and tunnel models |
+| `make obs-up` | Start Prometheus and Grafana with the observability overlay |
+| `make obs-down` | Stop the observability containers, keeping volumes |
 | `make db-up` | Start Postgres and Redis and wait for health |
 | `make db-down` | Stop Postgres and Redis, keeping volumes |
 | `make db-migrate` | Run the pool's drizzle migrations against the local database |
-| `make backup` | Write a custom-format Postgres dump to `backups/` |
+| `make backup` | Write a verified custom-format dump plus `.toc`/`.sha256` to `backups/` |
+| `make backup-verify` | Check an existing dump with `pg_restore --list` |
+| `make restore` | Destructively restore a dump (requires `CONFIRM=yes`, pool stopped) |
 
-Optional profiles (local parity only):
+Optional layers (local parity only):
 
 ```bash
+# Developer tunnel in front of local Caddy.
 docker compose --env-file .env --profile tunnel up -d
-docker compose --env-file .env --profile observability up -d
-docker compose --env-file .env --profile tunnel --profile observability up -d
+
+# Prometheus + Grafana (set GRAFANA_ADMIN_PASSWORD and METRICS_TOKEN in .env).
+make obs-up
+# equivalent: docker compose --env-file .env \
+#   -f compose.yaml -f compose.observability.yaml up -d prometheus grafana
 ```
 
 The `tunnel` profile fronts local Caddy and is not the production deployment
-path; the production VPS Tunnel is API-only (see `docs/VPS.md`).
+path; the production VPS Tunnel is API-only (see `docs/VPS.md`). The
+observability overlay is separate because Grafana requires an operator
+password that the API-only VPS stack does not use.
 
 ## Ports and environment
 
@@ -121,8 +141,8 @@ path; the production VPS Tunnel is API-only (see `docs/VPS.md`).
 | scorer | 4100 | `127.0.0.1:4100` |
 | postgres | 5432 | `127.0.0.1:5432` |
 | redis | 6379 | `127.0.0.1:6379` |
-| prometheus | 9090 | `127.0.0.1:9090` (profile) |
-| grafana | 3000 | `127.0.0.1:3001` (profile) |
+| prometheus | 9090 | `127.0.0.1:9090` (overlay) |
+| grafana | 3000 | `127.0.0.1:3001` (overlay) |
 
 Only Caddy follows `BIND_ADDR`; every other published port is hard-coded to
 loopback, so `BIND_ADDR=0.0.0.0` exposes the local edge and nothing else. This
@@ -157,6 +177,8 @@ access anywhere in this stack.
   scaling, resources, upgrades.
 - [`docs/CLOUDFLARE.md`](docs/CLOUDFLARE.md) — DNS, Tunnel, WAF, Turnstile,
   cache, R2, Access.
+- [`docs/VPS.md`](docs/VPS.md) — production VPS API layout, pinned releases,
+  migrations, Tunnel, upgrade, and rollback.
 - [`docs/BACKUP.md`](docs/BACKUP.md) — encrypted dumps to R2, restore drills,
   retention, ledger integrity.
 - [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md) — metrics, traces, logs,

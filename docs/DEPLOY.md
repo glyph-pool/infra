@@ -8,8 +8,9 @@ staging**. Production is split:
 - The Hono pool API runs on the origin VPS at `127.0.0.1:4000`, exposed only
   through a Cloudflare Tunnel hostname `https://api.pool.glyphq.org` (the
   Worker's `API_ORIGIN`).
-- PostgreSQL and Redis stay private on the VPS. The scorer and payout signer are
-  future private-Tunnel services; neither is deployed yet.
+- PostgreSQL and Redis stay private on the VPS. The local/staging Compose stack also runs the C++
+  scorer; the VPS overlay does not start it until an operator deploys the scorer as a private
+  service. The payout signer is not implemented.
 
 **Caddy in this repository is for local Docker Compose only.** It is not part
 of production and is not deployed to the VPS.
@@ -22,7 +23,7 @@ glyph-pool/
 ├── infra/     # this repo: compose, Caddy, Cloudflare, observability, docs
 ├── pool/      # API, WebSocket, auth, ledger, provider client
 ├── scorer/    # C++20 scoring engine (HTTP service)
-├── web/       # SvelteKit frontend
+├── web/       # Next.js frontend (OpenNext Worker in production)
 ├── miner/     # TUI miner
 └── protocol/  # canonical protocol spec, schemas, fixtures
 ```
@@ -40,9 +41,10 @@ glyph-pool/
 No Qubic node is deployed or contacted anywhere. Mining lifecycle traffic goes
 only to `PROVIDER_BASE_URL`. In production, the Worker calls the VPS pool API
 through the API Tunnel and the pool calls the provider directly; the origin VPS
-hosts the Bun/Hono pool, PostgreSQL, Redis, and (later) the native scorer and
-isolated payout signer behind private Cloudflare Tunnel hostnames. Compose is
-the local parity stack.
+hosts the Bun/Hono pool, PostgreSQL and Redis, with the native scorer optional
+on the private network when deployed. The scorer is never tunneled while it has
+no application authentication. The isolated payout signer is not
+implemented. Compose is the local parity stack.
 
 ## 2. Environment
 
@@ -58,32 +60,38 @@ Required before boot:
 
 - `POSTGRES_PASSWORD`
 - `BETTER_AUTH_SECRET` (48 random bytes, base64)
-- `PROVIDER_TOKEN` (passed to the pool as `PROVIDER_API_TOKEN`)
-- `GRAFANA_ADMIN_PASSWORD` when the observability profile is used
+- `PROVIDER_TOKEN` (passed to the pool as `PROVIDER_API_TOKEN`; required for mining and forced by the VPS overlay, optional for an auth-only local data plane)
+- `GRAFANA_ADMIN_PASSWORD` when the observability overlay is used
 
 Leave `PROVIDER_BASE_URL=https://provider.example` only while the provider
-endpoint is not known; a real deployment must override it. Never commit `.env`.
+endpoint is not known; a real deployment must override it. `.env.example`
+defaults `NODE_ENV=development` and localhost origins for `make up`; set
+`NODE_ENV=production` and HTTPS origins for staging. The VPS overlay forces
+production. Never commit `.env`.
 
 Key variables:
 
 | Variable | Purpose |
 | --- | --- |
+| `NODE_ENV` | `development` for the local compose defaults; `production` for staging/VPS (overlay forces it) |
 | `BIND_ADDR` | Local Caddy's bind interface; `127.0.0.1` locally. Unused on the VPS |
 | `HTTP_PORT` / `HTTPS_PORT` | Local Caddy host ports. Unused on the VPS |
 | `*_HOST_PORT` | Loopback ports for direct service access |
 | `PUBLIC_WEB_URL` | Browser-facing Worker origin, `https://pool.glyphq.org`; also the pool's `BETTER_AUTH_URL`/`WEB_ORIGIN` |
-| `API_ORIGIN` | Server-only pool API origin for the web `/api/*` proxy, `https://api.pool.glyphq.org` |
+| `API_ORIGIN` | Production Worker variable: browser-facing API Tunnel origin, `https://api.pool.glyphq.org` |
+| `WEB_API_ORIGIN` | Local compose only: web-to-pool upstream, `http://pool:4000` |
+| `PUBLIC_API_BASE_URL` | Optional public task-artifact origin; empty falls back to `API_ORIGIN` |
 | `COOKIE_DOMAIN` | Preferred empty (host-only); production accepts only `.pool.glyphq.org` if deliberately sharing |
 | `ADMIN_USER_IDS` | Immutable better-auth user IDs granted admin at startup; never usernames |
 | `POOL_SITE_ADDRESS` / `API_SITE_ADDRESS` | Local Caddy sites only; unused on the VPS |
 | `DATABASE_URL` | Derived in compose from `POSTGRES_*` |
 | `REDIS_URL` | `redis://redis:6379/0` inside compose |
-| `PROVIDER_*` | Provider lifecycle API; no node access |
-| `GLYPH_API_URL` | Read-only network data (`https://api.glyphq.org`) |
-| `SCORER_URL` | `http://scorer:4100` |
-| `R2_*` | Object storage endpoint, scoped keys, buckets |
+| `PROVIDER_*` | `PROVIDER_BASE_URL`/`PROVIDER_API_TOKEN` are live; tenant/timeout/poll knobs are reserved. No node access |
+| `GLYPH_API_URL` | Reserved; the current pool config does not read it |
+| `SCORER_URL` | Empty by default; base compose uses `http://scorer:4100`, the VPS overlay leaves it unset |
+| `R2_*` | Reserved; task artifacts are stored in Postgres today |
 | `METRICS_TOKEN` | Bearer token for the pool `/metrics` endpoint |
-| `OTEL_*` | Tracing export; disabled unless configured |
+| `OTEL_*` | Reserved; no OTel SDK is wired |
 
 ## 2.1 Production topology and access
 
@@ -91,10 +99,10 @@ Key variables:
 | --- | --- | --- |
 | Web | Cloudflare Worker (`web`), custom domain `pool.glyphq.org` | merge to `main` |
 | Pool API / WS | Bun/Hono on the origin VPS, `127.0.0.1:4000`, API Tunnel hostname | merge to `main` |
-| Scorer | Origin VPS, private Tunnel hostname (not deployed yet) | merge to `main` |
-| Payout signer | Origin VPS, isolated process (not deployed yet) | manual approval on `main` |
+| Scorer | Origin VPS, private interface/network when deployed (not in the VPS overlay, not tunneled) | merge to `main` |
+| Payout signer | not implemented | — |
 | PostgreSQL / Redis | VPS private network; loopback debug only | migrations on `main` |
-| Artifacts | R2 | deploy/release workflow |
+| Artifacts | PostgreSQL content-addressed store now; R2 is a target | deploy/release workflow |
 
 There is no Caddy and no public VPS HTTP port in production. The pool API is
 reachable only through `cloudflared`; the web is a Worker. Hyperdrive and
@@ -155,12 +163,16 @@ Local URLs:
 | Postgres | `127.0.0.1:5432` |
 | Redis | `127.0.0.1:6379` |
 
-`api.localhost` resolves to loopback on modern browsers and `curl`. Browser
-auth is same-origin through the web `/api/*` proxy, so set
-`PUBLIC_WEB_URL=http://localhost:8080` and
-`API_ORIGIN=http://api.localhost:8080` in `.env`, then restart pool/web.
-`API_ORIGIN` is a server runtime value; `PUBLIC_WEB_URL` becomes the web
-`ORIGIN`, the pool's trusted web origin, and the pool's `BETTER_AUTH_URL`.
+`api.localhost` resolves to loopback on modern browsers and `curl`. The example
+`.env` defaults to `PUBLIC_WEB_URL=http://localhost:8080`,
+`WEB_API_ORIGIN=http://pool:4000`, `PUBLIC_API_BASE_URL=http://localhost:4000`,
+and `NODE_ENV=development`, so browser auth is same-origin through the web
+`/api/*` proxy. The local web container calls the pool by service name
+(`WEB_API_ORIGIN`); the production Worker uses `API_ORIGIN`. For staging, set
+`NODE_ENV=production` and HTTPS origins (`https://pool.glyphq.org`,
+`https://api.pool.glyphq.org`) before starting. `PUBLIC_WEB_URL` is the pool's
+trusted web origin (`WEB_ORIGIN`) and `BETTER_AUTH_URL`; the Next runtime does
+not read an `ORIGIN` variable.
 
 Direct service ports (web, pool, scorer, Postgres, Redis, Prometheus,
 Grafana) are hard-coded to loopback; they exist for debugging and host
@@ -183,8 +195,9 @@ Apply migrations before starting or upgrading the pool, and before adding pool
 replicas. From `infra/`, `make db-migrate` performs the same call and derives
 `DATABASE_URL` from `infra/.env` unless it is already set. In CI/staging, run
 the same command from the release checkout over private connectivity (VPN,
-bastion, or a runner with database access). There is no migration service in
-compose by design: migrations are a release step, not a long-running container.
+bastion, or a runner with database access). The base compose file has no
+long-running migration service by design: migrations are a release step. The VPS overlay defines a
+one-shot `migrator` service for the pinned pool image.
 
 If `POSTGRES_PASSWORD` is not URL-safe, percent-encode it in `DATABASE_URL` or
 use separate `PG*` variables for psql tooling.
@@ -201,8 +214,10 @@ docker compose --env-file .env exec -T postgres sh -c 'pg_isready -U "$POSTGRES_
 docker compose --env-file .env exec -T redis redis-cli ping
 ```
 
-Compose healthchecks gate startup: the pool waits for healthy Postgres, Redis,
-and scorer. `make logs` follows all services. Container logs are rotated by the
+Base compose healthchecks gate startup: the pool waits for healthy Postgres,
+Redis, and scorer, then probes `/readyz`. The VPS overlay removes only the
+scorer dependency because no scorer runs there; the pool starts in an explicit
+degraded mining state. `make logs` follows all services. Container logs are rotated by the
 `json-file` driver (10 MB × 3) so a noisy service cannot fill the disk.
 
 `/healthz` is **liveness only** for the scorer and the pool. The pool's
@@ -247,12 +262,16 @@ docker compose -p glyph-pool-staging --env-file .env.staging up -d --build
 
 Each project gets its own networks and volumes. Never share the Postgres volume
 between environments, and use distinct provider tenants and R2 buckets where
-possible. Staging compose is not the production topology.
+possible. A staging `.env.staging` must set `NODE_ENV=production` plus HTTPS
+origins; otherwise the pool runs in local development mode. Staging compose is
+not the production topology.
 
 Production checklist:
 
 - Web Worker custom domain `pool.glyphq.org`; `API_ORIGIN` points at the API
   Tunnel hostname. No Caddy on the VPS and no public VPS HTTP port.
+- `NODE_ENV=production` (the VPS overlay sets it), HTTPS origins, and a real
+  provider base URL; never deploy the localhost example values.
 - Pool API deployed from `main` by pinned image digest, migrations applied once,
   and the rollback release file retained (`docs/VPS.md`).
 - Real provider base URL/token/tenant; no placeholder values.
@@ -263,11 +282,14 @@ Production checklist:
   Tunnel provide.
 - Turnstile site key and secret configured from the same widget and rotated
   together. Production rejects a partial pair unless `TURNSTILE_OPT_OUT=true`.
-- R2 buckets created and scoped tokens installed.
-- `PAYOUT_SIGNER_URL` points at the isolated signer when it is deployed; no key
-  material in `.env`.
+- R2 buckets created with scoped tokens when release/backup use begins; the
+  current pool serves task artifacts from Postgres and does not read R2 yet.
+- The payout signer is not implemented. Do not set a placeholder signer URL;
+  leave `PAYOUT_SIGNER_*` empty and add it only with a real isolated service.
+  No key material belongs in `.env`.
 - Backups running (`docs/BACKUP.md`) and a restore drill completed.
-- Observability profile enabled and scraped (`docs/OBSERVABILITY.md`).
+- Observability overlay enabled and scraped, or the host metrics path otherwise
+  monitored (`docs/OBSERVABILITY.md`).
 - Host time sync (chrony/systemd-timesyncd) — auth and provider signatures
   depend on it.
 
@@ -318,7 +340,7 @@ Starting points for a single-host deployment; measure before committing.
 | pool | 2–4 | 4–8 GB | Provider/SSE/WebSocket connections; per replica |
 | scorer | 2–4 | 2–4 GB | CPU-bound; benchmark with real ANN sizes |
 | Postgres | 2–4 | 8–16 GB | Fast SSD; size disk for ledger growth + backups |
-| Redis | 1 | 2 GB | AOF on; sessions, leases, fan-out |
+| Redis | 1 | 2 GB | AOF on; shared auth rate-limit windows |
 | Prometheus/Grafana | 2 | 4 GB | Retention 15d default |
 
 Disk: allow at least 2× current database size for dumps and restore headroom.

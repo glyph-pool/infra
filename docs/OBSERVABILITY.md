@@ -1,37 +1,41 @@
 # Observability
 
-Three signal classes, deliberately minimal at scaffold stage:
+Three signal classes, deliberately minimal:
 
 | Signal | Source | Collection |
 | --- | --- | --- |
-| Metrics | pool `/metrics`, scorer `/metrics` (documented targets; neither endpoint is implemented yet) | Prometheus (compose profile `observability`) |
-| Traces | pool OTel SDK; scorer OTLP when enabled | External OTLP endpoint, not provisioned here |
+| Metrics | pool `/metrics` (bearer-token protected) and scorer `/metrics` | Prometheus (observability overlay) |
+| Traces | none wired in the pool; scorer has no OTel exporter | External OTLP endpoint, not provisioned here |
 | Logs | all containers to stdout/stderr | Docker `json-file` with rotation; ship off-host in production |
 
-No alert rules, thresholds, or fabricated SLO numbers ship with this scaffold.
+No alert rules, thresholds, or fabricated SLO numbers ship with this stack.
 They must be derived from a measured baseline and the product's error budget.
 
 ## Metrics
 
 Prometheus config: [`../prometheus/prometheus.yml`](../prometheus/prometheus.yml).
 
-- `pool:4000/metrics` — target: API, provider lifecycle, assignments, SSE
-  reconnects, WebSocket sessions, share verdicts, ledger, Postgres/Redis pool
-  health. Not implemented yet.
-- `scorer:4100/metrics` — target: scoring latency, throughput, queue depth,
-  errors. Not implemented yet.
+- `pool:4000/metrics` — implemented: process/build gauges, HTTP request counter
+  and latency histogram by matched route, readiness gauges, mining runtime and
+  current-epoch job/share/identity gauges. WS, provider-client, scorer-client,
+  ledger and payout families remain targets.
+- `scorer:4100/metrics` — implemented: request counts/durations by endpoint,
+  error codes, batch size, queue depth and in-flight requests.
 - Prometheus self-scrape.
 
-When implemented, the pool's metrics endpoint will require
-`Authorization: Bearer $METRICS_TOKEN` when `METRICS_TOKEN` is set. Prometheus
-does not expand environment variables; provision the token as a file and
-uncomment the `authorization` block, or keep the endpoint unreachable outside
-the backend network. Never put the token in `prometheus.yml` committed to git.
+The pool requires `Authorization: Bearer $METRICS_TOKEN` and returns `404` when
+the token is unset or wrong. Prometheus does not expand environment variables,
+so the observability overlay writes the same value from the environment to a
+container-local `/tmp/metrics-token` file before Prometheus starts. The token
+never appears in the committed scrape config.
 
-Start the profile:
+Start the overlay (set `GRAFANA_ADMIN_PASSWORD` and, to scrape the pool,
+`METRICS_TOKEN`):
 
 ```bash
-docker compose --env-file .env --profile observability up -d
+make obs-up
+# equivalent: docker compose --env-file .env \
+#   -f compose.yaml -f compose.observability.yaml up -d prometheus grafana
 ```
 
 Prometheus: <http://127.0.0.1:9090>
@@ -40,9 +44,11 @@ Grafana: <http://127.0.0.1:3001>
 Both bind to loopback. In production, publish Grafana only through Cloudflare
 Access; never expose Prometheus.
 
-Metric naming convention: lowercase snake_case with a stable subsystem prefix
-(`pool_`, `scorer_`, `provider_`, `ws_`, `ledger_`). Units in the name
-(`_seconds`, `_bytes`, `_total`). Do not create a second convention.
+Metric naming convention: lowercase snake_case with a stable service prefix.
+The pool uses `glyph_pool_` (`glyph_pool_http_requests_total`,
+`glyph_pool_ready`, `glyph_pool_mining_*`) and the scorer uses `scorer_`.
+Units in the name (`_seconds`, `_bytes`, `_total`). Do not create a second
+convention.
 
 ### What to watch first
 
@@ -63,7 +69,8 @@ Do not add alerts for metrics before the metric exists and has a baseline.
 
 ## Traces
 
-The pool reads standard OTel environment variables:
+The pool declares `@opentelemetry/api` but does **not** wire an SDK or exporter, and the scorer
+has no OTel path. `.env.example` reserves:
 
 ```dotenv
 OTEL_SERVICE_NAME=glyph-pool
@@ -71,14 +78,10 @@ OTEL_EXPORTER_OTLP_ENDPOINT=
 OTEL_SDK_DISABLED=true
 ```
 
-There is no collector in this compose file. When an OTLP endpoint (collector,
-vendor, or self-hosted Tempo/Jaeger) is available, set the endpoint and
-`OTEL_SDK_DISABLED=false` in `.env`. The pool and scorer are separate services:
-give them distinct service names and propagate trace context across the HTTP
-scoring call and provider requests.
-
-Trace the request boundaries that matter: HTTP API request, share submit and
-re-score, provider call, ledger write. Do not trace every internal function.
+These variables are not consumed by the current pool runtime. There is no collector in this
+compose file either; do not assume traces exist until the SDK is implemented. When it is, trace
+the request boundaries that matter: HTTP API request, share submit and re-score, provider call,
+ledger write.
 
 ## Logs
 
@@ -94,8 +97,8 @@ edge requests). Required fields for pool logs:
 - error code from the typed error taxonomy
 
 Never log tokens, cookies, password material, full provider payloads, or wallet
-addresses tied to payout signing. Redaction is enforced in the pool logger; do
-not add raw body logging.
+addresses tied to payout signing. The pool has no redacting logger yet; redaction is a code-review
+requirement, so do not add raw body logging.
 
 Caddy access logs are JSON on stdout, one line per request, in the local
 compose stack only. Keep the client IP handling in mind behind Cloudflare: in
@@ -110,9 +113,9 @@ Provisioning is file-based:
 
 - datasource: `grafana/provisioning/datasources/datasource.yml` → Prometheus
 - dashboard provider: `grafana/provisioning/dashboards/dashboards.yml`
-- dashboards directory: `grafana/dashboards/` (empty at scaffold stage)
+- dashboards directory: `grafana/dashboards/` (empty; no dashboard JSON shipped)
 
-Dashboard intent (build after metrics exist):
+Dashboard intent (build against measured series; the pool/scorer metrics above now exist):
 
 1. **Provider health** — request rate/errors/latency, SSE reconnect state,
    assignment poll freshness, tenant status.
@@ -145,8 +148,13 @@ derive alert thresholds from the error budget — not from arbitrary numbers.
 
 ## Access and retention
 
-- Grafana admin credentials come from `.env` (`GRAFANA_ADMIN_PASSWORD`);
-  change the default before enabling the profile.
+- Grafana admin credentials come from `.env` (`GRAFANA_ADMIN_PASSWORD`); the
+  overlay refuses to start without one. Set `GRAFANA_ROOT_URL` to the public
+  Access hostname (for example `https://grafana.pool.internal`) when Grafana is
+  reached through the Tunnel.
+- The mounted Prometheus/Grafana config must be readable by the container users
+  (mode `0644` is sufficient). A `0600` checkout mounts an unreadable config and
+  the container exits.
 - Grafana and Prometheus bind to `127.0.0.1` by default. For remote access, use
   Cloudflare Access, not a public port.
 - Prometheus retention defaults to `15d` (`PROMETHEUS_RETENTION`); size disk

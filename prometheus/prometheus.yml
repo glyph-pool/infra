@@ -14,16 +14,18 @@ scrape_configs:
   - job_name: pool
     metrics_path: /metrics
     static_configs:
-      # Scaffold target: the pool does not expose /metrics yet.
       - targets: ["pool:4000"]
-    # The pool requires a bearer token on /metrics when METRICS_TOKEN is set.
-    # Provide it out of band, for example:
-    # authorization:
-    #   type: Bearer
-    #   credentials_file: /etc/prometheus/secrets/metrics-token
+    # The pool serves /metrics only when METRICS_TOKEN is set and the request
+    # carries `Authorization: Bearer <token>`. The observability overlay writes
+    # the same value to this container-local file before Prometheus starts, so
+    # no credential is committed here.
+    authorization:
+      type: Bearer
+      credentials_file: /tmp/metrics-token
 
   - job_name: scorer
     metrics_path: /metrics
     static_configs:
-      # Scaffold target: the scorer does not expose /metrics yet.
+      # The scorer exposes unauthenticated /metrics; keep it on the private
+      # backend network only and never route it through the edge.
       - targets: ["scorer:4100"]

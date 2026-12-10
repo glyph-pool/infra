@@ -62,6 +62,11 @@ services:
     environment:
       GLYPH_SCORER_LISTEN: 0.0.0.0:4100
       GLYPH_SCORER_LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Empty values fall back to the scorer's own defaults (CPUs-1 workers,
+      # 2x workers queue, 30s server ceiling).
+      GLYPH_SCORER_WORKERS: ${SCORER_WORKERS:-}
+      GLYPH_SCORER_QUEUE_DEPTH: ${SCORER_QUEUE_DEPTH:-}
+      GLYPH_SCORER_DEADLINE_MS: ${SCORER_DEADLINE_MS:-}
     expose:
       - "4100"
     ports:
@@ -74,6 +79,7 @@ services:
       timeout: 3s
       retries: 6
       start_period: 20s
+    stop_grace_period: 30s
 
   pool:
     build:
@@ -88,7 +94,7 @@ services:
       scorer:
         condition: service_healthy
     environment:
-      NODE_ENV: production
+      NODE_ENV: ${NODE_ENV:-production}
       HOST: 0.0.0.0
       PORT: "4000"
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -110,7 +116,9 @@ services:
       TURNSTILE_OPT_OUT: ${TURNSTILE_OPT_OUT:-true}
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
       PROVIDER_BASE_URL: ${PROVIDER_BASE_URL:-https://provider.example}
-      PROVIDER_API_TOKEN: ${PROVIDER_TOKEN:?set PROVIDER_TOKEN in .env}
+      # Local auth-only/data-plane work may leave this empty; the pool then
+      # reports provider_not_configured. The VPS overlay requires it.
+      PROVIDER_API_TOKEN: ${PROVIDER_TOKEN:-}
       # Public API origin for immutable task artifact URLs; this is the API host
       # miners already use (never the provider host).
       PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-${API_ORIGIN:-https://api.pool.glyphq.org}}
@@ -164,7 +172,9 @@ services:
     build:
       context: ${WEB_CONTEXT:-../web}
       args:
-        PUBLIC_TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+        # Build-time public site key for the Next/OpenNext app; never the
+        # Turnstile secret, which stays in the pool environment.
+        NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
     restart: unless-stopped
     logging: *default-logging
     depends_on:
@@ -172,11 +182,14 @@ services:
         condition: service_started
     environment:
       NODE_ENV: production
-      HOST: 0.0.0.0
+      # Next standalone reads HOSTNAME/PORT; the current web runtime does not
+      # read an ORIGIN variable.
+      HOSTNAME: 0.0.0.0
       PORT: "3000"
-      ORIGIN: ${PUBLIC_WEB_URL:-https://pool.glyphq.org}
-      # Server-only upstream for the same-origin /api/* proxy.
-      API_ORIGIN: ${API_ORIGIN:-https://api.pool.glyphq.org}
+      # Server-only upstream for the same-origin /api/* proxy. Inside compose
+      # the web calls the pool by service name; the production Worker uses its
+      # own API_ORIGIN variable.
+      API_ORIGIN: ${WEB_API_ORIGIN:-http://pool:4000}
     expose:
       - "3000"
     ports:
@@ -258,60 +271,6 @@ services:
     # compose healthcheck cannot run. Probe http://cloudflared:20241/ready from
     # another container on the edge network instead.
 
-  prometheus:
-    image: ${PROMETHEUS_IMAGE:-prom/prometheus:latest}
-    profiles: ["observability"]
-    restart: unless-stopped
-    logging: *default-logging
-    command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
-      - --web.enable-lifecycle
-    ports:
-      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
-    volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheus-data:/prometheus
-    networks:
-      - backend
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:9090/-/healthy || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 4
-      start_period: 15s
-
-  grafana:
-    image: ${GRAFANA_IMAGE:-grafana/grafana:latest}
-    profiles: ["observability"]
-    restart: unless-stopped
-    logging: *default-logging
-    depends_on:
-      prometheus:
-        condition: service_started
-    environment:
-      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
-      GF_USERS_ALLOW_SIGN_UP: "false"
-      GF_ANALYTICS_REPORTING_ENABLED: "false"
-      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
-      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3001}
-    ports:
-      - "127.0.0.1:${GRAFANA_HOST_PORT:-3001}:3000"
-    volumes:
-      - ./grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - grafana-data:/var/lib/grafana
-    networks:
-      - backend
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3000/api/health || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 4
-      start_period: 20s
-
 networks:
   # Public edge: Caddy, Cloudflare Tunnel, and services that need outbound
   # access (provider API, Glyph API, ACME).
@@ -328,5 +287,3 @@ volumes:
   redis-data:
   caddy-data:
   caddy-config:
-  prometheus-data:
-  grafana-data:

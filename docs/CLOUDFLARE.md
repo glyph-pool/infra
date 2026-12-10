@@ -3,18 +3,19 @@
 Canonical production topology:
 
 - **Web**: Cloudflare Worker `glyph-pool-web` at `https://pool.glyphq.org`.
-  SvelteKit `adapter-cloudflare`; serves the front end and a same-origin
-  `/api/*` proxy.
+  Built with the OpenNext Cloudflare adapter from the Next.js app; serves the
+  front end and a same-origin `/api/*` proxy.
 - **Pool API**: Bun/Hono service on the origin VPS at `127.0.0.1:4000`,
   reachable only through a Cloudflare Tunnel hostname
   `https://api.pool.glyphq.org`. This is the Worker's `API_ORIGIN`.
-- **Data**: PostgreSQL and Redis on the VPS private network; artifacts in R2.
-  Neither database is published, tunneled, or reachable from the internet.
+- **Data**: PostgreSQL and Redis on the VPS private network. Task artifacts are
+  served from Postgres today; R2 is the target artifact store. Neither database
+  is published, tunneled, or reachable from the internet.
 - **Miner/TUI**: connect directly to `wss://api.pool.glyphq.org/gpp/v1`
   through the same Tunnel. The Worker does not proxy WebSocket traffic.
-- **Scorer / payout signer / Grafana**: private Tunnel hostnames protected by
-  Cloudflare Access (scorer and signer are future deployments, not present
-  today).
+- **Scorer / payout signer / Grafana**: Grafana may use a private Access-protected hostname. The
+  scorer and payout signer are not deployed, and the scorer has no application authentication; do
+  not publish it through a public Tunnel.
 
 ```
 browser / miner
@@ -27,8 +28,8 @@ browser / miner
       |                         origin VPS:
       |                           pool :4000 (127.0.0.1)
       |                           PostgreSQL / Redis (private)
-      |                           scorer :4100 (private, not deployed)
-      |                           payout signer (private, not deployed)
+      |                           scorer :4100 (private; not deployed)
+      |                           payout signer (not implemented)
       |                           Grafana :3001 (Access)
       └── R2 artifacts
 ```
@@ -48,26 +49,25 @@ Durable Object namespaces are provisioned.
 | --- | --- | --- | --- |
 | `pool` | Worker custom domain | `glyph-pool-web` Worker | Proxied by Cloudflare |
 | `api.pool` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied |
-| `scorer-origin` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied, Access |
 | `grafana` | CNAME | `<TUNNEL_UUID>.cfargotunnel.com` | Proxied, Access |
 
 `pool` is attached to the Worker as a custom domain; Wrangler manages the DNS
 record. Do not also create a CNAME for `pool`. `api.pool` resolves to the
-private Tunnel and must not expose a public origin port. The scorer hostname
-stays private behind Cloudflare Access plus a service token.
+private Tunnel and must not expose a public origin port. There is no scorer hostname until the
+scorer gains an authentication mechanism; do not publish its unauthenticated port.
 
 ## Workers
 
-- `web`: SvelteKit adapter-cloudflare. Deploy from `main` only.
+- `web`: Next.js built with `@opennextjs/cloudflare`. Deploy from `main` only.
 - The Worker proxies `/api/*` to `API_ORIGIN=https://api.pool.glyphq.org`.
   Browser authentication therefore uses `https://pool.glyphq.org/api/*` and
   requires no cross-origin browser configuration for the pool.
 - The pool API is not a Worker. It is the Bun/Hono service on the VPS behind
   the Tunnel; its deployment and rollback procedure is in `docs/VPS.md`.
 - Build and bindings are described in `web/docs/CLOUDFLARE.md`.
-- Secrets are set with `wrangler secret put` per environment. Never put
-  `PROVIDER_API_TOKEN`, `BETTER_AUTH_SECRET`, or Turnstile secrets in the
-  repository or in `wrangler.jsonc`.
+- The Worker needs no provider, database, auth, or Turnstile secret. Secrets are
+  set on the pool host. Never put `PROVIDER_API_TOKEN`, `BETTER_AUTH_SECRET`, or
+  Turnstile secrets in the repository or in `wrangler.jsonc`.
 - `API_ORIGIN` is a Worker variable, not a browser-visible URL. It contains no
   credentials.
 
@@ -80,12 +80,11 @@ The Tunnel exposes origin services; it does not publish the web.
 1. Zero Trust → Networks → Tunnels → Create tunnel on the origin VPS.
 2. Add origin hostnames:
    - `api.pool.glyphq.org` → `http://127.0.0.1:4000`
-   - `scorer-origin.pool.internal` → `http://127.0.0.1:4100` (not deployed yet)
-   - `grafana.pool.internal` → `http://127.0.0.1:3001`
-3. Protect the private hostnames with Cloudflare Access. The pool authenticates
-   to the scorer with a service token plus its own `SCORER_SHARED_SECRET`. The
-   API hostname stays reachable for miner/TUI clients and is protected by WAF
-   and rate limits, not Access.
+   - `grafana.pool.internal` → `http://127.0.0.1:3001` (Access required)
+3. Protect the private Grafana hostname with Cloudflare Access. The API hostname stays reachable
+   for miner/TUI clients and is protected by WAF and rate limits, not Access. The scorer has no
+   application authentication, so do not add a scorer hostname to this Tunnel until the pool can
+   authenticate its egress and the scorer enforces that credential.
 4. Put the tunnel token in the VPS service environment, never in the repo.
 5. Do not add `pool.glyphq.org` or a web origin to this tunnel; the web is a
    Worker.
@@ -106,8 +105,10 @@ and its ingress rules do not apply to the VPS. See `docs/DEPLOY.md` §6.
 - Enable Always Use HTTPS, HSTS (short max-age first), TLS 1.3, minimum TLS
   1.2.
 - Disable HTML rewriting (Rocket Loader, email obfuscation) on `api`.
-- Set a maximum upload size at the edge: 2 MB web, 4 MB API. Task artifacts
-  never pass through the API; they are fetched from R2.
+- Set a maximum upload size at the edge: 2 MB web, 4 MB API. Task artifacts are
+  not inlined into jobs; miners fetch them from `GET /v1/tasks/:sha256` over
+  HTTPS. The current runtime serves them from Postgres; R2 signed URLs are the
+  target.
 
 ## WAF
 
@@ -149,7 +150,7 @@ updated together; a mismatched pair rejects every credential-changing form.
 
 | Value | Where | Used by |
 | --- | --- | --- |
-| `TURNSTILE_SITE_KEY` | Web `PUBLIC_TURNSTILE_SITE_KEY` build value | Browser widget |
+| `TURNSTILE_SITE_KEY` | Web `NEXT_PUBLIC_TURNSTILE_SITE_KEY` build value | Browser widget |
 | `TURNSTILE_SECRET_KEY` | VPS pool API environment | Server-side verification |
 
 - Create one widget scoped to `pool.glyphq.org`.
@@ -167,7 +168,7 @@ Evaluate in order:
 1. **Bypass** — hostname `api.pool.glyphq.org`; paths `/api/*`, `/ws*`,
    `/auth/*`; requests with `Authorization`, `Cookie`, or `Upgrade`; any
    response with `Set-Cookie`; R2 signed URLs and artifact downloads.
-2. **Cache static assets** — `pool.glyphq.org` paths `/_app/immutable/*`,
+2. **Cache static assets** — `pool.glyphq.org` paths `/_next/static/*`,
    `/fonts/*`, `/brand/*`, `/favicon*`; edge TTL long (fingerprinted names).
 3. **Cache public stats** — explicit public JSON endpoints, edge TTL 60s,
    stale-while-revalidate; never generic HTML that embeds session state.
@@ -181,12 +182,12 @@ heartbeat must keep sessions alive through the edge.
 | Bucket | Purpose | Access | Lifecycle |
 | --- | --- | --- | --- |
 | `glyph-pool-releases` | Miner/scorer binaries, signatures, checksums | Private; optional custom domain `releases.glyphq.org` | Keep releases; versioning on |
-| `glyph-pool-task-artifacts` | Content-addressed ANN/task blobs | Private; short-lived signed URLs | Expire unreferenced objects after an agreed window |
+| `glyph-pool-task-artifacts` | Target content-addressed ANN/task blobs; the current pool serves them from Postgres | Private; short-lived signed URLs when enabled | Expire unreferenced objects after an agreed window |
 | `glyph-pool-backups` | Encrypted Postgres dumps | Private | Retention rules in `docs/BACKUP.md` |
 
 - Public bucket access is off. Releases may use a custom domain with cache
   rules; task artifacts always use signed URLs with short expiry.
-- Use separate R2 API tokens per workload (pool, backup job, release CI).
+- Use separate R2 API tokens per workload (pool, backup job, release CI). The current pool runtime does not read R2 credentials yet; do not treat the task-artifact bucket as live until the artifact store is switched.
 - Set CORS only on `glyph-pool-task-artifacts` if browsers must fetch directly;
   prefer server-side fetch in the pool.
 - Enable object versioning/lifecycle where available, and log deletions.
@@ -200,8 +201,7 @@ See `docs/BACKUP.md` for dump format, encryption, and restore drills.
   service token. They are not on the public `pool`/`api` hosts and their
   compose ports bind to loopback by default.
 - Create one Access service token per CI system; rotate on staff departure.
-- Never tunnel Postgres, Redis, or Prometheus. The scorer Tunnel is private and
-  protected by Access plus a service token; only the pool calls it.
+- Never tunnel Postgres, Redis, Prometheus, or the unauthenticated scorer.
 
 ## Health and readiness
 
@@ -221,14 +221,14 @@ See `docs/BACKUP.md` for dump format, encryption, and restore drills.
 | `502` on `pool.glyphq.org/api/*` | `API_ORIGIN` set on the Worker, Tunnel healthy, pool healthy |
 | `524` | pool request exceeded edge timeout; check pool latency and provider retries |
 | `1015` | rate limit hit; inspect rule and client behaviour before raising |
-| WebSocket closes repeatedly | heartbeat interval vs edge idle timeout; check `flush_interval` and pool logs |
+| WebSocket closes repeatedly | heartbeat interval vs Cloudflare idle timeout; check pool logs |
 | Turnstile always fails | widget hostname, site/secret pair, clock skew, verification egress |
 | Stale stats | cache rule ordering; purge only the affected URL |
 | Certificate error | Worker custom domain/Tunnel DNS state; ports 80/443 are not required on the origin in Tunnel mode |
 
 ## Scaffold resources already created
 
-These exist in the `main account` account under the `glyphq.org` zone:
+These exist in the Cloudflare account under the `glyphq.org` zone:
 
 | Resource | Name | Notes |
 | --- | --- | --- |
@@ -239,10 +239,12 @@ These exist in the `main account` account under the `glyphq.org` zone:
 | Queue | `glyph-pool-payouts` | signer intents; consumer not wired yet |
 | Queue | `glyph-pool-provider-retries` | deferred provider retries; consumer not wired yet |
 
-Not provisioned yet: the VPS Tunnel, Turnstile widget, and the private
-scorer/signer hostnames. The pool is the VPS service documented in `docs/VPS.md`.
+Not provisioned yet: the VPS Tunnel, Turnstile widget, and the private Grafana
+hostname. The scorer and payout signer are not deployed. The pool is the VPS
+service documented in `docs/VPS.md`.
 Hyperdrive and Durable Objects are not part of the canonical topology.
 
-The SvelteKit web Worker is deployed with Wrangler (`bunx wrangler deploy`)
-because the `cf` CLI does not yet support SvelteKit projects. `cf` is used for
-auth, DNS, R2, queues, and account operations.
+The Next.js web Worker is built and deployed with the OpenNext adapter
+(`bun run deploy:cloudflare` in `web/`, which runs `opennextjs-cloudflare build`
+and then `deploy`). `bunx wrangler tail` and `wrangler` bindings management
+remain valid. `cf` is used for auth, DNS, R2, queues, and account operations.

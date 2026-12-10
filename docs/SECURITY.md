@@ -11,8 +11,12 @@ the VPS API at `127.0.0.1:4000`; Caddy is not deployed there.
 | Edge (local) | `caddy`, `cloudflared` | Loopback or Cloudflare; developer stack only |
 | Application | `pool`, `web` | `backend` + `edge` networks; loopback debug ports |
 | Data plane | `postgres`, `redis`, `scorer` | `backend` network only, no default route |
-| Observability | `prometheus`, `grafana` | `backend`; loopback ports; Grafana via Access only |
-| Signer | external isolated service / KMS | Operator network, never this compose file |
+| Observability (overlay) | `prometheus`, `grafana` | `backend`; loopback ports; Grafana via Access only |
+| Signer | not implemented; future isolated service / KMS | Operator network, never this compose file |
+
+The base compose file defaults to `NODE_ENV=development` for local plain-HTTP
+auth; staging sets `production`, and the VPS overlay always forces it. Never
+deploy the localhost example origins to a shared environment.
 
 `backend` is a Docker `internal: true` network: containers on it have no
 outbound route. Only services that must reach the provider, Glyph API, ACME, or
@@ -23,8 +27,8 @@ the internet join `edge`. Redis and Postgres are never published beyond
 
 - `.env` is gitignored and must be `chmod 600`. Production should source values
   from a secret manager or Docker secrets, not a long-lived file on the host.
-- No secret is baked into an image or passed as a build arg. The web build args
-  contain only public values: the same-origin web URL and the Turnstile site key.
+- No secret is baked into an image or passed as a build arg. The only web build
+  argument is the public Turnstile site key (`NEXT_PUBLIC_TURNSTILE_SITE_KEY`).
 - Required secrets and rotation expectations:
 
 | Secret | Notes |
@@ -33,11 +37,11 @@ the internet join `edge`. Redis and Postgres are never published beyond
 | `BETTER_AUTH_SECRET` | 48 random bytes; rotation invalidates sessions, plan a logout |
 | `PROVIDER_TOKEN` | Provider API token; least-privilege tenant scope |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Tunnel credential; rotate on host or staff changes |
-| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | Scoped per workload (pool, backup, releases) |
+| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | Reserved; scoped per workload when R2 is enabled |
 | `TURNSTILE_SECRET_KEY` / `TURNSTILE_SITE_KEY` | Coherent Turnstile pair; required in production unless `TURNSTILE_OPT_OUT=true` |
-| `PAYOUT_SIGNER_TOKEN` | Short-lived; never the KMS key itself |
+| `PAYOUT_SIGNER_TOKEN` | Reserved; signer not implemented. Short-lived when added; never the KMS key |
 | `METRICS_TOKEN` | Internal scrape bearer token |
-| `GRAFANA_ADMIN_PASSWORD` | Change before enabling the profile |
+| `GRAFANA_ADMIN_PASSWORD` | Required before enabling the observability overlay |
 
 - Never log tokens, cookies, password material, raw auth headers, or provider
   request bodies. The pool logger owns redaction; do not add ad-hoc body logs.
@@ -125,9 +129,9 @@ the internet join `edge`. Redis and Postgres are never published beyond
 - Keep the Tunnel token scoped to one tunnel; delete unused tunnels and
   credentials. The production Tunnel carries the API hostname and private
   operator hostnames only, never the web hostname.
-- Do not put Postgres, Redis, or Prometheus behind a Tunnel. The scorer may use
-  a private Tunnel hostname only when it is Access-protected and reachable by
-  the pool with a service token.
+- Do not put Postgres, Redis, or Prometheus behind a Tunnel. The scorer has no application
+  authentication; do not expose it through a public Tunnel or Access hostname. Reach it only on the
+  private Compose network or a private VPS interface until an authenticated egress design exists.
 - Turnstile site and secret keys are a pair from one widget; store the secret
   only in the pool environment and rotate both values together.
 - Verify proxied DNS: grey-cloud records bypass WAF/Turnstile and are not
@@ -136,8 +140,9 @@ the internet join `edge`. Redis and Postgres are never published beyond
 ## Data protection
 
 - Ledger and account data are backed up encrypted; see `docs/BACKUP.md`.
-- R2 buckets are private. Task artifacts use short-lived signed URLs; releases
-  may use a custom domain but never expose backups.
+- R2 buckets are private. The current pool serves task artifacts from Postgres through
+  `GET /v1/tasks/:sha256`; R2 artifact delivery with signed URLs is a target. Releases may use a
+  custom domain but never expose backups.
 - Collect the minimum identity data needed for mining and payouts. Do not add
   analytics or third-party scripts to authenticated pages without review.
 - Postgres listens on the internal network with a password; use TLS to the
@@ -149,8 +154,7 @@ the internet join `edge`. Redis and Postgres are never published beyond
 
 ## Supply chain and host
 
-- Images are pinned by tag in the scaffold; pin by digest for production and
-  review updates deliberately.
+- Compose examples use image tags; production must pin by digest and review updates deliberately.
 - Pool/scorer/web images run as non-root where their Dockerfiles allow. Do not
   add `privileged`, host networking, or the Docker socket to any service.
 - Scan images and dependencies in CI; keep Biome/TypeScript/compiler checks and

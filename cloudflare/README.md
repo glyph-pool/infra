@@ -20,21 +20,21 @@ The web is a Cloudflare Worker at `https://pool.glyphq.org`. The browser calls
 same-origin `/api/*`, and the Worker proxies to the private `API_ORIGIN`
 (`https://api.pool.glyphq.org`). That API hostname is a Cloudflare Tunnel
 hostname for the VPS API on `127.0.0.1:4000`; it is not a public VPS port and
-there is no Caddy in production. The scorer, payout signer, and Grafana use
-private tunnel hostnames only; Postgres and Redis are never exposed.
+there is no Caddy in production. Grafana may use a private tunnel hostname; the scorer is not
+deployed and has no application auth, and the payout signer is not implemented. Postgres and Redis
+are never exposed.
 
 | Hostname | Origin | Purpose |
 | --- | --- | --- |
 | `pool.glyphq.org` | `glyph-pool-web` Worker (custom domain) | Web application and same-origin `/api/*` proxy |
 | `api.pool.glyphq.org` | Tunnel → `http://127.0.0.1:4000` | Pool HTTP API and miner WebSocket; `API_ORIGIN` |
-| `scorer-origin.pool.internal` | Tunnel → `http://127.0.0.1:4100` | Private scorer origin (not deployed yet) |
 | `grafana.pool.internal` | Tunnel → `http://127.0.0.1:3001` | Operator dashboard behind Access |
 
 ## 1. Tunnel ingress
 
-Production uses one origin-only Tunnel. It carries the API hostname and, when
-those services exist, the private scorer and Grafana hostnames. It never carries
-`pool.glyphq.org`; the web is a Worker.
+Production uses one origin-only Tunnel. It carries the API hostname and, when deployed, the private
+Grafana hostname. Do not add the unauthenticated scorer. It never carries `pool.glyphq.org`; the web
+is a Worker.
 
 Preferred: a remotely-managed Tunnel configured in Zero Trust. Run
 `cloudflared` on the VPS as a systemd service with the tunnel token in a
@@ -45,7 +45,6 @@ deployment path. Ingress rules:
 
 ```
 api.pool.glyphq.org            -> http://127.0.0.1:4000
-scorer-origin.pool.internal    -> http://127.0.0.1:4100   (not deployed yet)
 grafana.pool.internal          -> http://127.0.0.1:3001   (Access required)
 ```
 
@@ -58,9 +57,8 @@ With Tunnel, terminate TLS at Cloudflare and keep the API origin plain HTTP.
 There is no origin Caddy to configure:
 
 ```dotenv
-# The pool derives BETTER_AUTH_URL from PUBLIC_WEB_URL (same-origin browser auth).
+# The pool maps PUBLIC_WEB_URL to BETTER_AUTH_URL and WEB_ORIGIN.
 PUBLIC_WEB_URL=https://pool.glyphq.org
-PUBLIC_WEB_URL=https://pool.glyphq.org   # compose maps this to WEB_ORIGIN
 COOKIE_DOMAIN=
 ```
 
@@ -70,7 +68,8 @@ COOKIE_DOMAIN=
   Wrangler or the dashboard; Cloudflare creates the DNS record. Do not create a
   separate CNAME for the web host.
 - `api` CNAME `<TUNNEL_UUID>.cfargotunnel.com`, proxied (orange cloud).
-- `scorer-origin` and `grafana` CNAMEs to the same Tunnel target, proxied.
+- `grafana` CNAMEs to the same Tunnel target, proxied. A `scorer-origin` record is not created until
+  the scorer has an authentication design.
 
 Do not create A/AAAA records for the origin host in Tunnel mode. A proxied
 record is mandatory: grey-cloud records bypass WAF, Turnstile, and rate limits.
@@ -111,13 +110,14 @@ Turnstile is configured as a site key + secret pair for one widget:
 
 | Value | Where | Notes |
 | --- | --- | --- |
-| Site key (`TURNSTILE_SITE_KEY`) | Web Worker build (`PUBLIC_TURNSTILE_SITE_KEY`) | Rendered by the registration form |
+| Site key (`TURNSTILE_SITE_KEY`) | Web build (`NEXT_PUBLIC_TURNSTILE_SITE_KEY`) | Rendered by the registration form |
 | Secret (`TURNSTILE_SECRET_KEY`) | VPS pool API environment | Server-side verification only |
 
 - Create one widget for `pool.glyphq.org`; both values must come from the same
   widget.
-- Enforce server-side verification on sign-up, sign-in, and password reset.
-  Reject when verification cannot be completed (fail closed).
+- Enforce server-side verification on sign-up; reject when verification cannot
+  be completed (fail closed). Sign-in stays username/password for TUI clients and
+  is protected by edge rate limits.
 - Rotate the secret and site key together; updating only one side breaks every
   credential-changing form.
 
@@ -125,9 +125,9 @@ Turnstile is configured as a site key + secret pair for one widget:
 
 - **Bypass** cache for `api.pool.glyphq.org` entirely, all `/api/*` paths, auth
   routes, WebSocket upgrades, anything with `Set-Cookie`, and R2 signed URLs.
-- **Cache** static web assets (`/_app/immutable/*`, images, fonts) with long
-  edge TTLs; SvelteKit fingerprints those filenames. Worker asset responses
-  already carry immutable headers.
+- **Cache** static web assets (`/_next/static/*`, images, fonts) with long edge
+  TTLs; Next fingerprints those filenames. Worker asset responses already carry
+  immutable headers.
 - Public stats may be cached for a short edge TTL (for example 60s) and served
   stale while revalidating; never cache authenticated responses.
 - Do not cache task artifacts or ANN payloads in front of the origin.
@@ -137,7 +137,7 @@ Turnstile is configured as a site key + secret pair for one widget:
 | Bucket | Access | Contents |
 | --- | --- | --- |
 | `glyph-pool-releases` | Private, optional custom domain | Miner/scorer binaries, checksums, signatures |
-| `glyph-pool-task-artifacts` | Private, signed URLs | Content-addressed task/ANN blobs referenced by jobs |
+| `glyph-pool-task-artifacts` | Private, signed URLs (target) | Content-addressed task/ANN blobs; the current pool serves them from Postgres |
 | `glyph-pool-backups` | Private | Encrypted Postgres dumps |
 
 Use separate scoped API tokens per workload; do not reuse the backup token for
@@ -148,9 +148,9 @@ task artifacts. Enable object versioning where the plan allows it. See
 
 - Put Grafana and any admin surface behind Cloudflare Access, restricted to
   the operator email domain or a service token.
-- Do not expose Prometheus, Postgres, Redis, or the scorer through a public
-  hostname. The scorer uses a private Access-protected hostname and a service
-  token.
+- Do not expose Prometheus, Postgres, Redis, or the unauthenticated scorer through a public
+  hostname. The scorer has no application auth; keep it on the private Compose network until an
+  authenticated design exists.
 - Issue separate Access service tokens for CI; rotate on staff changes.
 
 ## 9. Verify

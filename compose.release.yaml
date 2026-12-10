@@ -1,0 +1,17 @@
+# Production release overlay: pin both pool images by digest.
+#
+# Used with the API-only VPS overlay so the host never builds application code:
+#
+#   docker compose -f compose.yaml -f compose.vps.yaml -f compose.release.yaml \
+#     --env-file .env --env-file .env.release pull pool migrator
+#
+# Keep POOL_IMAGE and POOL_MIGRATOR_IMAGE in .env.release (and a dated copy per
+# release). Never use a floating tag such as latest.
+
+services:
+  pool:
+    image: ${POOL_IMAGE:?set POOL_IMAGE to a digest}
+    build: !reset null
+  migrator:
+    image: ${POOL_MIGRATOR_IMAGE:?set POOL_MIGRATOR_IMAGE to a digest}
+    build: !reset null

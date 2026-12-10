@@ -1,17 +1,22 @@
 # API-only VPS overlay.
 #
-# The scorer is not deployed yet, so the pool must not wait for it. Start only
-# the data plane and the pool; do not start web, Caddy, or the scorer on this
-# host. cloudflared runs as a host service and forwards the public API hostname
-# to 127.0.0.1:4000.
+# The scorer is not deployed yet, so the pool must not wait for it. Start the
+# data plane, run `migrator` once, and start the pool; do not start web, Caddy,
+# or the scorer on this host. cloudflared runs as a host service and forwards
+# the public API hostname to 127.0.0.1:4000.
 services:
   pool:
-    depends_on: !reset
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+    depends_on:
+      # Inherit postgres/redis health gates from compose.yaml; drop only the
+      # scorer dependency because no scorer runs on this host.
+      scorer: !reset null
     environment:
+      # Never inherit a local development mode: production validates HTTPS
+      # origins, a Turnstile pair, and secure cookies.
+      NODE_ENV: production
+      # Mining cannot work without a provider token; fail at compose
+      # interpolation rather than starting a silently degraded API.
+      PROVIDER_API_TOKEN: ${PROVIDER_TOKEN:?set PROVIDER_TOKEN in .env}
       # Production fails closed on an empty or partial Turnstile pair unless
       # the operator sets an explicit, documented opt-out.
       TURNSTILE_OPT_OUT: ${TURNSTILE_OPT_OUT:-false}
