@@ -1,11 +1,10 @@
 # VPS API deployment
 
-Status: canonical production target for the pool API; nothing here is deployed yet. The web is a
-Cloudflare Worker at `https://pool.glyphq.org`; the VPS is intended to run the Hono pool API,
-PostgreSQL and Redis. The API is published only through a Cloudflare Tunnel
-hostname `https://api.pool.glyphq.org` backed by `127.0.0.1:4000`. There is no
-Caddy and no public HTTP port on this host. The native scorer is implemented
-but not deployed here; the payout signer is not implemented.
+Status: live since 2026-12-10. The pool API `0.1.0` and scorer `0.1.0` run on this VPS behind a
+Cloudflare Tunnel; the web is a Cloudflare Worker at `https://pool.glyphq.org`. PostgreSQL and
+Redis stay private. The API is published only through `https://api.pool.glyphq.org` backed by
+`127.0.0.1:4000`. There is no Caddy and no public HTTP port on this host. The payout signer is not
+implemented.
 
 ## Host
 
@@ -24,9 +23,9 @@ but not deployed here; the payout signer is not implemented.
   pool/    # clone of glyph-pool/pool at main
 ```
 
-`infra/compose.vps.yaml` removes the pool's dependency on the scorer and starts only `postgres`,
-`redis`, and `pool`. The scorer is implemented in its repository but is not deployed on this host
-yet; set `SCORER_URL` when a private scorer is provisioned.
+The live host currently runs the local-build compose project with `pool`, `scorer`, `postgres` and
+`redis`; `SCORER_URL` points at the private scorer service. Moving to the pinned release overlay
+(`compose.release.yaml`) remains the target deployment path.
 
 ## Environment
 
