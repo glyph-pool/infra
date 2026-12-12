@@ -36,6 +36,40 @@ services:
       start_period: 10s
     stop_grace_period: 1m
 
+  # Dedicated single-worker scorer for the descent planner. It shares the CPU
+  # with share verification but has its own queue, so a descent probe is not
+  # stuck behind six 6-second share scores.
+  scorer-descent:
+    build:
+      context: ${SCORER_CONTEXT:-../scorer}
+      args:
+        GIT_SHA: ${SCORER_GIT_SHA:-000000000000}
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      GLYPH_SCORER_LISTEN: 0.0.0.0:4100
+      GLYPH_SCORER_LOG_LEVEL: ${LOG_LEVEL:-info}
+      GLYPH_SCORER_WORKERS: "1"
+      GLYPH_SCORER_QUEUE_DEPTH: "4"
+      GLYPH_SCORER_DEADLINE_MS: "30000"
+    expose:
+      - "4100"
+    networks:
+      - backend
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "glyph-scorer", "healthcheck", "--url", "http://127.0.0.1:4100/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
   redis:
     image: redis:7-alpine
     restart: unless-stopped
@@ -160,6 +194,7 @@ services:
       SHARE_QUEUE_CONCURRENCY: ${SHARE_QUEUE_CONCURRENCY:-2}
       JOB_TTL_MS: ${JOB_TTL_MS:-600000}
       GLYPH_DESCENT_ENABLED: ${GLYPH_DESCENT_ENABLED:-0}
+      DESCENT_SCORER_URL: ${DESCENT_SCORER_URL:-http://scorer-descent:4100}
       GLYPH_DESCENT_INTERVAL_MS: ${GLYPH_DESCENT_INTERVAL_MS:-10000}
       GLYPH_DESCENT_IDENTITIES: ${GLYPH_DESCENT_IDENTITIES:-}
       GLYPH_DESCENT_MAX_DESIGNS: ${GLYPH_DESCENT_MAX_DESIGNS:-3}
